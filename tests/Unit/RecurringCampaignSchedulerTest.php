@@ -36,9 +36,15 @@ class RecurringCampaignSchedulerTest extends TestCase
 
     private RecurringCampaignScheduler $scheduler;
 
+    private string $previousTimezone;
+
     protected function setUp(): void
     {
         parent::setUp();
+        // Times below are UTC; a booted Laravel app (other tests) leaves PHP's
+        // default timezone set to the app's.
+        $this->previousTimezone = date_default_timezone_get();
+        date_default_timezone_set('UTC');
         $this->previousContainer = Container::getInstance();
         $this->previousFacadeApp = Facade::getFacadeApplication();
         $this->previousResolver = Model::getConnectionResolver();
@@ -69,6 +75,7 @@ class RecurringCampaignSchedulerTest extends TestCase
     protected function tearDown(): void
     {
         Carbon::setTestNow();
+        date_default_timezone_set($this->previousTimezone);
         if ($this->previousResolver) {
             Model::setConnectionResolver($this->previousResolver);
         } else {

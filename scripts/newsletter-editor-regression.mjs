@@ -40,6 +40,11 @@ const IMG = `<img src="${IMG_URL}" width="200" class="float-left mr-4 mb-2" styl
 const LOGO_URL = 'https://uhph.uh.edu/hub/storage/images/newsletters/campaign-238/logo.png';
 const LOGO_IMG = `<img src="${LOGO_URL}" alt="Logo" style="max-width:150px; height:auto; display:block; margin:0 auto 10px;">`;
 
+// Dialog titles: text blocks open "Edit Text" (headings "Edit Heading", other
+// rich content "Edit Content"); image blocks open "Image".
+const TEXT_TITLE = 'Edit Text';
+const IMAGE_TITLE = 'Image';
+
 // 1x1 transparent PNG used to fulfill the remote image without fetching it.
 const SYNTHETIC_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -572,8 +577,10 @@ async function main() {
             .map((h) => h.textContent.trim())
             .filter(Boolean)
             .join(' | ');
+          // The text dialog is teleported to <body>, after the standalone
+          // EmailEditor in #editor-mount: skip that one.
           const prosemirrorHtml = flags.showTextEditor
-            ? document.querySelector('.ProseMirror')?.innerHTML ?? null
+            ? [...document.querySelectorAll('.ProseMirror')].find((el) => !el.closest('#editor-mount'))?.innerHTML ?? null
             : null;
           const blk = s.emailBlocks.find((x) => x.id === id);
           return {
@@ -622,7 +629,7 @@ async function main() {
       check('case1: data.content preserves <p>', /<p[\s>]/.test(b.data.content), b.data.content);
       check('case1: data.content preserves <strong>', b.data.content.includes('<strong>'), b.data.content);
       check('case1: regen keeps <p>', /<p[\s>]/.test(r.regenCheck[0].after), r.regenCheck[0].after);
-      check('case1: Edit opens Edit Content modal', r.editModalPerBlock[0].modalTitle === 'Edit Content', r.editModalPerBlock[0].modalTitle);
+      check('case1: Edit opens the text modal', r.editModalPerBlock[0].modalTitle === TEXT_TITLE, r.editModalPerBlock[0].modalTitle);
     }
 
     // --- case2: image + text paragraph stays ONE text block -----------------
@@ -636,7 +643,7 @@ async function main() {
       check('case2: img class preserved', b.data.content.includes('float-left mr-4 mb-2'), b.data.content);
       check('case2: img style preserved', /margin:\s*0(px)?\s+0\.75em/.test(b.data.content), b.data.content);
       check('case2: both text strings present', b.data.content.includes('Alpha introduction') && b.data.content.includes('Beta conclusion'), b.data.content);
-      check('case2: Edit opens Edit Content modal', r.editModalPerBlock[0].modalTitle === 'Edit Content', r.editModalPerBlock[0].modalTitle);
+      check('case2: Edit opens the text modal', r.editModalPerBlock[0].modalTitle === TEXT_TITLE, r.editModalPerBlock[0].modalTitle);
       const pm = r.editModalPerBlock[0].prosemirrorHtml || '';
       check('case2: editor keeps img INSIDE paragraph', /<p[^>]*>\s*<img/.test(pm) || /<p[^>]*>[\s\S]*?<img/.test(pm), pm);
       check('case2: editor paragraph contains text', pm.includes('Alpha introduction'), pm);
@@ -672,7 +679,7 @@ async function main() {
       check(`${id}: regen keeps class`, after.includes('float-left mr-4 mb-2'), after);
       check(`${id}: regen keeps authored margin`, /margin:\s*0(px)?\s+0\.75em/.test(after), after);
       check(`${id}: regen outer div is flow-root`, after.includes('display: flow-root'), after);
-      check(`${id}: Edit opens Upload & Crop Image modal`, r.editModalPerBlock[0].modalTitle === 'Upload & Crop Image', r.editModalPerBlock[0].modalTitle);
+      check(`${id}: Edit opens the image modal`, r.editModalPerBlock[0].modalTitle === IMAGE_TITLE, r.editModalPerBlock[0].modalTitle);
     }
 
     // --- case4d: wrapped image-only keeps authored wrapper padding ---------
@@ -823,7 +830,8 @@ async function main() {
         () => document.querySelector('.email-canvas .group.relative')
       );
       const grp = grpHandle.asElement();
-      await grp.hover();
+      // The block toolbar shows for the selected / focused block (not on hover)
+      await grp.evaluate((n) => n.focus());
       await sleep(250);
       const editBtn = await grp.$('button[title="Edit"]');
       check('editFlow: canvas Edit button present', !!editBtn, '');
@@ -834,7 +842,7 @@ async function main() {
         flags: window.__modalFlags(),
       }));
       editFlow.editOpened = editOpened;
-      check('editFlow: Edit Content modal opens via real Edit button', editOpened.flags.showTextEditor && editOpened.title === 'Edit Content', JSON.stringify(editOpened));
+      check('editFlow: text modal opens via real Edit button', editOpened.flags.showTextEditor && editOpened.title.split('|').includes(TEXT_TITLE), JSON.stringify(editOpened));
 
       // Select text with setTextSelection, then click the real modal toolbar
       // buttons (Bold/Italic/Align/lists) and the real Add Link dialog.
@@ -955,7 +963,7 @@ async function main() {
         () => document.querySelector('.email-canvas .group.relative')
       );
       const grp2 = grp2Handle.asElement();
-      await grp2.hover();
+      await grp2.evaluate((n) => n.focus());
       await sleep(250);
       const editBtn2 = await grp2.$('button[title="Edit"]');
       await editBtn2.click();
@@ -964,7 +972,7 @@ async function main() {
         const inst = window.__modalEditor();
         const ed = inst && inst.setupState.editor;
         const editor = ed && ed.getHTML ? ed : ed?.value;
-        const pm = document.querySelector('.ProseMirror');
+        const pm = [...document.querySelectorAll('.ProseMirror')].find((el) => !el.closest('#editor-mount'));
         return {
           title: [...document.querySelectorAll('h3')].map((h) => h.textContent.trim()).join('|'),
           editorHTML: editor ? editor.getHTML() : null,
@@ -973,7 +981,7 @@ async function main() {
       });
       editFlow.reopen = reopen;
       const rh = reopen.editorHTML || '';
-      check('editFlow: reopen is Edit Content', reopen.title === 'Edit Content', reopen.title);
+      check('editFlow: reopen is the text modal', reopen.title.split('|').includes(TEXT_TITLE), reopen.title);
       check('editFlow: reopen keeps img inside paragraph', /<p[^>]*>[\s\S]*?<img/.test(rh), rh);
       check('editFlow: reopen keeps both paragraphs', (rh.match(/<p[\s>]/g) || []).length === 2, rh);
       check('editFlow: reopen img attrs intact', /width="200"/.test(rh) && rh.includes('float-left') && /margin/.test(rh), rh);
@@ -1126,15 +1134,14 @@ async function main() {
         const el = handle.asElement();
         await el.evaluate((n) => n.scrollIntoView({ block: 'center' }));
         await sleep(120);
-        const box = await el.boxModel();
-        if (box) await page.mouse.move(box.content[0].x + 20, box.content[0].y + 10);
+        // The toolbar shows for the selected / focused block (not on hover).
+        // Focusing selects without opening panel editors.
+        await el.evaluate((n) => n.focus({ preventScroll: true }));
         await sleep(300);
         const measure = await page.evaluate(() => {
           const groups = [...document.querySelectorAll('.email-canvas .group.relative')];
           return groups.map((g, gi) => {
-            const tb = [...g.querySelectorAll('div')].find((d) =>
-              d.querySelector('button[title="Edit"]')
-            );
+            const tb = g.querySelector('[data-block-controls]');
             if (!tb) return { gi, toolbar: null };
             const cs = getComputedStyle(tb);
             const r = tb.getBoundingClientRect();
@@ -1151,9 +1158,9 @@ async function main() {
         pass.hovers.push({ hoveredIndex: i, toolbars: measure });
         const mine = measure[i];
         check(`toolbar(${label}): group ${i} has positive height`, mine.groupRect.h > 0, JSON.stringify(measure.map((m) => m.groupRect.h)));
-        check(`toolbar(${label}): hover ${i} shows its own toolbar`, mine.opacity === '1' && mine.pointerEvents === 'auto', JSON.stringify(measure.map((m) => m.opacity)));
+        check(`toolbar(${label}): select ${i} shows its own toolbar`, mine.opacity === '1' && mine.pointerEvents === 'auto', JSON.stringify(measure.map((m) => m.opacity)));
         const others = measure.filter((m, gi) => gi !== i && m.opacity === '1');
-        check(`toolbar(${label}): hover ${i} shows no other toolbar`, others.length === 0, JSON.stringify(others));
+        check(`toolbar(${label}): select ${i} shows no other toolbar`, others.length === 0, JSON.stringify(others));
         check(`toolbar(${label}): toolbar ${i} x == group right + 8`, Math.abs(mine.toolbarRect.x - (mine.groupRect.x + mine.groupRect.w + 8)) < 2, JSON.stringify(mine.toolbarRect));
         check(`toolbar(${label}): toolbar ${i} y == group top`, Math.abs(mine.toolbarRect.y - mine.groupRect.y) < 2, JSON.stringify(mine.toolbarRect));
         await page.screenshot({ path: path.join(evidenceDir, `toolbar-${label}-block-${i}.png`) });
@@ -1190,11 +1197,18 @@ async function main() {
         s.openPreview ? s.openPreview() : (s.showPreview = true);
         await new Promise((r) => setTimeout(r, 150));
       });
+      // The preview renders the final email in a sandboxed same-origin iframe
+      await page.waitForFunction(() => {
+        const doc = document.querySelector('iframe[title="Email preview"]')?.contentDocument;
+        return !!doc?.querySelector('.newsletter-container');
+      }, { timeout: 5000 }).catch(() => {});
       await sleep(200);
       const pv = await page.evaluate(() => {
-        const root = document.querySelector('.email-preview');
-        if (!root) return { error: 'no .email-preview' };
-        const img = root.querySelector('img');
+        const doc = document.querySelector('iframe[title="Email preview"]')?.contentDocument;
+        const root = doc?.querySelector('.newsletter-container');
+        if (!root) return { error: 'no preview frame .newsletter-container' };
+        // The floated content image (the header logo comes first)
+        const img = root.querySelector('img.float-left') || root.querySelector('img');
         const ps = root.querySelectorAll('p').length;
         const blocks = [...root.children].map((c) => {
           const r = c.getBoundingClientRect();
@@ -1203,7 +1217,7 @@ async function main() {
         let imgInfo = null;
         if (img) {
           const r = img.getBoundingClientRect();
-          const cs = getComputedStyle(img);
+          const cs = doc.defaultView.getComputedStyle(img);
           const parent = img.closest('div').getBoundingClientRect();
           imgInfo = {
             w: r.width, h: r.height,
@@ -1222,7 +1236,10 @@ async function main() {
       check('preview: img rendered', !!pv.imgInfo, JSON.stringify(pv));
       if (pv.imgInfo) {
         check('preview: img width == 200px', Math.abs(pv.imgInfo.w - 200) < 1, JSON.stringify(pv.imgInfo));
-        check('preview: computed float is left', pv.imgInfo.float === 'left', JSON.stringify(pv.imgInfo));
+        // The preview frame renders the real email (no app Tailwind), so like
+        // email clients it floats only from an inline style, never a class.
+        const inlineFloat = (/float:\s*(left|right)/.exec(pv.imgInfo.styleAttr || '') || [])[1] || 'none';
+        check('preview: float comes from the inline style only', pv.imgInfo.float === inlineFloat, JSON.stringify(pv.imgInfo));
         check('preview: img style attr keeps margin', /margin/.test(pv.imgInfo.styleAttr || ''), JSON.stringify(pv.imgInfo));
         check('preview: img margin-right applied', parseFloat(pv.imgInfo.marginRight) > 0, JSON.stringify(pv.imgInfo));
         check('preview: img contained by parent (no overlap)', pv.imgInfo.bottom <= pv.imgInfo.parentBottom + 2, JSON.stringify(pv.imgInfo));
@@ -1284,6 +1301,98 @@ async function main() {
       check('persist: completed without exception', false, String(e));
     }
     evidence('persistence.json', persistenceCheck);
+
+    // =========================================================================
+    // Image library helpers: Outlook pixel width, column cell width, header
+    // logo escaping, source round trip, CSS url() escaping, and the
+    // skip-re-derive key (it must use the width the stored file was made for).
+    // =========================================================================
+    const imageHelpers = {};
+    try {
+      const h = await page.evaluate(async () => {
+        const s = window.__S();
+        const out = {};
+        out.px60 = s.imagePixelWidth({ width: '60%' }, 700);
+        out.pxFull = s.imagePixelWidth({ width: '100%', fullWidth: true }, 700);
+        out.pxFixed = s.imagePixelWidth({ width: '200' }, 700);
+        const cols = { cols: 2, columns: [{ items: [] }, { items: [] }] };
+        out.cell0 = s.columnCellWidth(cols, 0);
+        out.cell1 = s.columnCellWidth(cols, 1);
+        out.imgHtml = s.getBlockHtml('image', { src: 'https://x.test/a.jpg', width: '60%' });
+        out.imgInCell = s.getBlockHtml('image', { src: 'https://x.test/a.jpg', width: '100%' }, { slotWidth: out.cell0 });
+        out.header = s.getBlockHtml('header', {
+          title: 'T',
+          logo: 'https://x.test/l.png" onerror="alert(1)',
+          logoAlt: 'x" onerror="alert(1)',
+          logoUrl: 'https://x.test/" onclick="alert(1)',
+        });
+        const libBlock = {
+          id: 'lib-1',
+          type: 'image',
+          data: { src: 'https://x.test/storage/images/newsletters/library/derived/4/abc.jpg', mediaId: 4, originalSrc: 'https://x.test/o.jpg', derivedId: 9, sizeMode: 'fill', fillHeight: 240, darken: 20, displayWidth: 630, width: '100%' },
+        };
+        libBlock.content = s.getBlockHtml('image', libBlock.data);
+        const same = s.readBlockFromHtml(libBlock, libBlock.content);
+        const changed = s.readBlockFromHtml(libBlock, libBlock.content.replace('derived/4/abc.jpg', 'other.jpg'));
+        out.sameKeepsMedia = same.data.mediaId === 4 && same.data.sizeMode === 'fill';
+        out.changedDropsMedia = changed.data.mediaId === undefined && changed.data.sizeMode === undefined && changed.data.displayWidth === undefined;
+        return out;
+      });
+      Object.assign(imageHelpers, h);
+      check('imageWidth: 60% of 700 minus 0 35px padding is 378', h.px60 === 378, String(h.px60));
+      check('imageWidth: edge to edge is the full 700', h.pxFull === 700, String(h.pxFull));
+      check('imageWidth: fixed px width gives null', h.pxFixed === null, String(h.pxFixed));
+      check('columnCellWidth: 50/50 cells are 328px', h.cell0 === 328 && h.cell1 === 328, `${h.cell0} ${h.cell1}`);
+      check('imageHtml: Outlook width attr and CSS %', /width="378"/.test(h.imgHtml) && /width:\s*60%/.test(h.imgHtml), h.imgHtml);
+      check('imageHtml: nested image width uses the cell', /width="258"/.test(h.imgInCell), h.imgInCell);
+      check('header: logo alt escaped', h.header.includes('alt="x&quot; onerror=&quot;alert(1)"') && !h.header.includes('" onerror="'), h.header);
+      check('header: logo src and link escaped', !/onclick="/.test(h.header) && h.header.includes('&quot; onclick=&quot;'), h.header);
+      check('source: unchanged src keeps library keys', h.sameKeepsMedia, '');
+      check('source: changed src drops library keys', h.changedDropsMedia, '');
+
+      // cssUrl: no double encoding; quotes/parentheses/backslash/space escaped
+      const css = await page.evaluate(() => {
+        const s = window.__S();
+        return [s.cssUrl('https://example.org/files/Team%20Photo.jpg'), s.cssUrl('http://x/a b(1)"\'.jpg')];
+      });
+      imageHelpers.css = css;
+      check('cssUrl: keeps existing %20', css[0] === 'url("https://example.org/files/Team%20Photo.jpg")', css[0]);
+      check('cssUrl: escapes unsafe characters', css[1] === 'url("http://x/a%20b%281%29%22%27.jpg")', css[1]);
+
+      // Skip-re-derive key: a fill image derived for 630px, now in a 328px cell
+      // (or with a stored width that no longer matches) must re-derive.
+      const key = await page.evaluate(async () => {
+        const s = window.__S();
+        window.__closeModals();
+        const mk = (id, displayWidth) => {
+          const data = { src: 'https://x.test/storage/images/newsletters/library/derived/4/abc.jpg', mediaId: 4, originalSrc: 'https://x.test/o.jpg', derivedId: 9, sizeMode: 'fill', fillHeight: 240, focus: 'center', darken: 0, displayWidth, width: '100%' };
+          s.emailBlocks.push({ id, type: 'image', data, content: s.getBlockHtml('image', data) });
+        };
+        mk('key-same', 630);
+        mk('key-stale', 300);
+        const run = async (id) => {
+          s.editBlock(id);
+          // getMedia fails (network is blocked): the catch path keys on the stored values
+          for (let i = 0; i < 40 && s.imageResolving; i++) await new Promise((r) => setTimeout(r, 50));
+          const r = { loaded: s.imageLoadedKey, now: s.settingsKey(), resolving: s.imageResolving };
+          s.closeImageEditor ? s.closeImageEditor() : window.__closeModals();
+          window.__closeModals();
+          await new Promise((r2) => setTimeout(r2, 50));
+          return r;
+        };
+        const out = { same: await run('key-same'), stale: await run('key-stale') };
+        s.emailBlocks.splice(s.emailBlocks.findIndex((b) => b.id === 'key-same'), 1);
+        s.emailBlocks.splice(s.emailBlocks.findIndex((b) => b.id === 'key-stale'), 1);
+        return out;
+      });
+      imageHelpers.key = key;
+      check('deriveKey: stored width equals slot width skips derive', !!key.same.loaded && key.same.loaded === key.same.now, JSON.stringify(key.same));
+      check('deriveKey: stored width differs from slot width re-derives', !!key.stale.loaded && key.stale.loaded !== key.stale.now, JSON.stringify(key.stale));
+    } catch (e) {
+      imageHelpers.error = String(e);
+      check('imageHelpers: completed without exception', false, String(e));
+    }
+    evidence('image-helpers.json', imageHelpers);
 
     // --- Logs -----------------------------------------------------------------
     evidence('console.log', consoleLog.join('\n'));

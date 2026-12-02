@@ -11,7 +11,24 @@ import EmailEditor from '@/Components/WYSIWYG/EmailEditor.vue';
 import ColorPicker from '@/Components/Newsletter/ColorPicker.vue';
 import VueCropper from 'vue-cropperjs';
 import 'cropperjs/dist/cropper.css';
-import axios from 'axios';
+import MediaLibraryModal from '@/Components/Newsletter/MediaLibrary/MediaLibraryModal.vue';
+import MediaFolderSelect from '@/Components/Newsletter/MediaLibrary/MediaFolderSelect.vue';
+import {
+  uploadMedia,
+  deriveMedia,
+  resolveMediaByUrl,
+  getMedia,
+  getLastFolderId,
+  errorMessage,
+  mediaPreviewUrl,
+  cssUrl,
+  FOCUS_GRID,
+  FOCUS_LABELS,
+  ALLOWED_TYPES,
+  ACCEPT_ATTR,
+  MAX_UPLOAD_BYTES,
+  UPLOAD_HINT,
+} from '@/Utils/mediaLibrary';
 import { confirmDialog, promptDialog, toast } from '@/Utils/dialog';
 
 // FontAwesome icons
@@ -124,34 +141,6 @@ function safeParseJson(val) {
 
 // Canvas Columns DnD handlers
 // removed misplaced duplicate canvas handlers
-
-  async function handleLogoLibraryUpload(event) {
-    const file = event.target.files[0];
-    if (!file) return;
-    try {
-      const formData = new FormData();
-      formData.append('file', file);
-      formData.append('name', file.name.replace(/\.[^/.]+$/, ''));
-      formData.append('folder', 'images/newsletters/logos');
-
-      const csrf = document.head.querySelector('meta[name="csrf-token"]')?.content;
-      const uploadUrl = (typeof route === 'function')
-        ? route('image.upload')
-        : (typeof window !== 'undefined' && typeof window.route === 'function')
-          ? window.route('image.upload')
-          : window.asset('api/image-upload');
-
-      await axios.post(uploadUrl, formData, {
-        headers: {
-          ...(csrf ? { 'X-CSRF-TOKEN': csrf } : {}),
-          Accept: 'application/json',
-        },
-      });
-      await fetchHeaderLogos();
-    } catch (e) {
-      console.error('Upload failed', e);
-    }
-  }
 
 // Prevent navigation for header logo links inside the canvas while editing
 // Links in the email never navigate from the editor (a click selects or edits
@@ -287,8 +276,9 @@ const editingBlock = ref(null);
 const showImageUpload = ref(false);
 const imageFileInput = ref(null);
 const imageCropper = ref(null);
+// What the cropper shows: a same-origin preview URL for library images, or the
+// address as entered for other images
 const imageCropSrc = ref(null);
-const originalImageFile = ref(null);
 const imageFullWidth = ref(false);
 // Image details (alt text, link, alignment, width) and paste-a-URL
 const imageAlt = ref('');
@@ -301,31 +291,213 @@ const imageSaving = ref(false);
 const imageError = ref('');
 const IMAGE_WIDTHS = [25, 50, 75, 100];
 
+// ---- Image library -----------------------------------------------------------
+// One library modal serves the image block, the header background and the
+// header logo. New uploads go to the library folder picked here (remembered).
+const showMediaLibrary = ref(false);
+const mediaPickTarget = ref(null); // 'image' | 'headerBg' | 'headerLogo'
+const uploadFolderId = ref(getLastFolderId());
+
+// Image block options. They work only for library images (imageMediaId set):
+// the server makes an edited copy (derive) from the original when saving.
+const imageMediaId = ref(null); // root library id, or null for other images
+const imageOriginalSrc = ref(null); // the original's absolute URL (stored in the block)
+const imagePreviewSrc = ref(null); // same-origin URL for the cropper and preview
+const imageSizeMode = ref('original'); // 'original' | 'fill'
+const imageFillHeight = ref(240);
+const imageFocus = ref('center');
+const imageDarken = ref(0);
+const imageCrop = ref(null); // {x, y, width, height} in natural px of the original, or null
+const imageNatural = ref(null); // {w, h} of the original, when known
+const imageUploading = ref(false);
+const imageResolving = ref(false);
+const imageLoadedKey = ref(null); // settingsKey() when the dialog loaded; saving unchanged skips derive
+const headerLogoError = ref('');
+const headerLogoHint = ref('');
+const headerLogoUploading = ref(false);
+// Bumped whenever the image dialog closes or its image changes, so late
+// responses (resolve, upload) for an earlier state are ignored. Not reactive.
+let imageEditorSeq = 0;
+let cropperReady = false;
+
+const IMAGE_OPTION_KEYS = ['mediaId', 'originalSrc', 'derivedId', 'sizeMode', 'fillHeight', 'focus', 'darken', 'crop', 'displayWidth'];
+const IMAGE_FOCUS_CSS = {
+  'top-left': 'left top', top: 'center top', 'top-right': 'right top',
+  left: 'left center', center: 'center center', right: 'right center',
+  'bottom-left': 'left bottom', bottom: 'center bottom', 'bottom-right': 'right bottom',
+};
+const LOGO_ACCEPT_HINT = "JPG, PNG, GIF or WebP. SVG isn't supported in emails.";
+
+function clampInt(v, min, max, fallback) {
+  const n = Math.round(Number(v));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function validCrop(c) {
+  if (!c || typeof c !== 'object') return null;
+  const out = {};
+  for (const k of ['x', 'y', 'width', 'height']) {
+    const n = Math.round(Number(c[k]));
+    if (!Number.isFinite(n) || n < 0) return null;
+    out[k] = n;
+  }
+  return out.width >= 10 && out.height >= 10 ? out : null;
+}
+
+// Size / position / darken / crop, from a block's data or from resolve's
+// variant settings ({mode, height, focus, darken, crop}); null = defaults
+function applyImageOptions(opts) {
+  const o = opts || {};
+  const mode = o.sizeMode ?? o.mode;
+  imageSizeMode.value = mode === 'fill' ? 'fill' : 'original';
+  imageFillHeight.value = clampInt(o.fillHeight ?? o.height, 40, 1600, 240);
+  imageFocus.value = FOCUS_GRID.includes(o.focus) ? o.focus : 'center';
+  imageDarken.value = clampInt(o.darken ?? 0, 0, 80, 0);
+  imageCrop.value = validCrop(o.crop);
+}
+
 function loadImageSettings(data = {}) {
+  data = data || {};
   // The old default alt text was a placeholder, not a description
-  imageAlt.value = data?.alt && data.alt !== 'Image description' ? data.alt : '';
-  imageLink.value = data?.link || '';
-  imageAlign.value = data?.align || 'center';
-  const pct = parseInt(String(data?.width || '100').replace('%', ''), 10);
-  imageWidthPct.value = IMAGE_WIDTHS.includes(pct) ? pct : 100;
+  imageAlt.value = data.alt && data.alt !== 'Image description' ? data.alt : '';
+  imageLink.value = data.link || '';
+  imageAlign.value = data.align || 'center';
+  const m = /^(\d{1,3})%$/.exec(String(data.width ?? '').trim());
+  const pct = m ? parseInt(m[1], 10) : NaN;
+  imageWidthPct.value = pct >= 10 && pct <= 100 ? pct : 100;
+  imageFullWidth.value = !!data.fullWidth;
   imageUrlInput.value = '';
   imageError.value = '';
+  imageUploading.value = false;
+
+  // The width the stored file was made for. The loaded key uses it, not the
+  // slot width now, so Save re-derives when the slot changed since (moved into
+  // a column, padding changed) or the width was changed during the lookup.
+  // Without a stored width (never derived), use the width when the dialog opened.
+  const widthAtOpen = currentDisplayWidth();
+  const storedWidth = (s) => {
+    const n = Math.round(Number(s?.display_width ?? s?.displayWidth));
+    return Number.isFinite(n) && n > 0 ? n : null;
+  };
+
+  // Until the image is found in the library, treat it as an external image
+  const seq = ++imageEditorSeq;
+  imageMediaId.value = null;
+  imageOriginalSrc.value = data.originalSrc || data.src || null;
+  imageCropSrc.value = imageOriginalSrc.value;
+  imagePreviewSrc.value = imageCropSrc.value;
+  imageNatural.value = null;
+  applyImageOptions(data);
+  enableCropTool.value = false;
+  cropperReady = false;
+  imageLoadedKey.value = null;
+  imageResolving.value = false;
+  if (!data.mediaId && !data.src) return;
+
+  imageResolving.value = true;
+  (async () => {
+    let media = null;
+    let settings = null;
+    if (data.mediaId) {
+      try {
+        media = (await getMedia(data.mediaId))?.media || null;
+        settings = data;
+      } catch (e) {
+        if (e?.response?.status !== 404) throw e;
+        media = null; // deleted from the library: an external image now
+      }
+    } else {
+      const res = await resolveMediaByUrl(data.src);
+      media = res.media;
+      settings = res.settings ? res.settings : data;
+    }
+    if (seq !== imageEditorSeq || !showImageUpload.value) return;
+    if (media) {
+      setImageSource(media, settings);
+    } else if (data.mediaId && data.src) {
+      // No longer in the library: keep the image the email shows now
+      imageOriginalSrc.value = data.src;
+      imagePreviewSrc.value = data.src;
+      imageCropSrc.value = data.src;
+    }
+    imageLoadedKey.value = media ? settingsKey(storedWidth(settings) ?? storedWidth(data) ?? widthAtOpen) : null;
+  })()
+    .catch((e) => {
+      if (seq !== imageEditorSeq) return;
+      // Could not reach the library: keep the stored values, so saving
+      // without changes keeps the image as it is
+      if (data.mediaId) {
+        imageMediaId.value = data.mediaId;
+        imageLoadedKey.value = settingsKey(storedWidth(data) ?? widthAtOpen);
+      }
+      console.warn('Could not look up the image in the library', e);
+    })
+    .finally(() => {
+      if (seq === imageEditorSeq) imageResolving.value = false;
+    });
+}
+
+// Show a library image in the dialog. settings: see applyImageOptions (null = defaults)
+function setImageSource(media, settings = null) {
+  imageMediaId.value = media.id;
+  imageOriginalSrc.value = media.url;
+  imagePreviewSrc.value = mediaPreviewUrl(media) || media.url;
+  imageNatural.value = media.width && media.height ? { w: media.width, h: media.height } : null;
+  applyImageOptions(settings);
+  enableCropTool.value = !!imageCrop.value;
+  imageCropSrc.value = imagePreviewSrc.value;
+  imageError.value = '';
+  cropperReady = false;
+  // vue-cropperjs doesn't watch :src
+  const src = imagePreviewSrc.value;
+  nextTick(() => {
+    if (imageCropSrc.value === src) imageCropper.value?.replace(src);
+  });
+}
+
+// Ignore results of uploads / lookups that are still running
+function cancelPendingImageWork() {
+  imageEditorSeq++;
+  imageResolving.value = false;
+  imageUploading.value = false;
 }
 
 function imageSettingsData() {
+  const lib = !!imageMediaId.value;
   return {
     alt: imageAlt.value.trim(),
     link: imageLink.value.trim(),
     align: imageAlign.value,
-    width: `${imageWidthPct.value}%`,
+    width: imageFullWidth.value ? '100%' : `${imageWidthPct.value}%`,
     height: 'auto',
     fullWidth: imageFullWidth.value,
+    mediaId: lib ? imageMediaId.value : null,
+    originalSrc: lib ? imageOriginalSrc.value : null,
+    sizeMode: lib ? imageSizeMode.value : null,
+    fillHeight: lib ? imageFillHeight.value : null,
+    focus: lib ? imageFocus.value : null,
+    darken: lib ? imageDarken.value : null,
+    crop: lib ? imageCrop.value : null,
   };
+}
+
+// Compares what the dialog would derive now with what it loaded.
+// width: the display width to key on (default: the width it would derive for now)
+function settingsKey(width = currentDisplayWidth()) {
+  const fill = imageSizeMode.value === 'fill';
+  return JSON.stringify({
+    m: imageMediaId.value,
+    s: imageSizeMode.value,
+    h: fill ? imageFillHeight.value : null,
+    f: fill ? imageFocus.value : null,
+    d: imageDarken.value,
+    c: imageCrop.value,
+    w: width,
+  });
 }
 const imageCropModified = ref(false);
 const enableCropTool = ref(false);
-const cropPreviewSrc = ref(null);
-const showCropPreview = ref(false);
 const cropEventHandler = ref(null);
 const showButtonEditor = ref(false);
 const showColumnEditor = ref(false);
@@ -361,8 +533,27 @@ const headerLogoUrl = ref('');
 const headerLogoAlignment = ref('center');
 const headerLogoSize = ref('150px');
 const headerLogoPadding = ref('10px');
-const headerLogos = ref([]); // New logos array
-const showLogoLibrary = ref(false); // New logo library modal visibility
+// Background image (behind the title and logo)
+const headerBgImage = ref('');
+const headerBgPosition = ref('center'); // vertical: top | center | bottom
+const headerBgPosX = ref('center'); // horizontal: left | center | right
+const headerBgSize = ref('cover'); // cover (fill, may crop) | contain (whole image) | custom
+const headerBgWidth = ref(100); // % of the header width when headerBgSize is custom
+const headerBgHeight = ref(0); // minimum header height in px; 0 = as tall as its content
+const headerBgOverlay = ref(0); // % black over the image so white text stays readable
+const headerBgUploading = ref(false);
+// Header editor session token: an upload that finishes after the editor was
+// saved, cancelled or reopened must not change the header it was not meant for
+let headerEditSeq = 0;
+function newHeaderEditSession() {
+  headerEditSeq++;
+  headerBgUploading.value = false;
+  headerLogoUploading.value = false;
+}
+// Any other way the header editor closes (outside click, another editor) ends the session too
+watch(showHeaderEditor, (open) => { if (!open) newHeaderEditSession(); });
+const headerBgError = ref('');
+const headerBgDragOver = ref(false);
 const showFooterEditor = ref(false);
 const emailCanvasRef = ref(null);
 // Currently editing block (computed helper)
@@ -523,12 +714,6 @@ const emailStructure = computed(() => {
   };
 });
 
-// Derived max output width for images to match newsletter content area
-const imageMaxWidth = computed(() => {
-  const cw = emailStructure.value?.settings?.contentWidth || `${EMAIL_WIDTH}px`;
-  const n = parseInt(String(cw).replace('px', ''), 10);
-  return Number.isFinite(n) && n > 0 ? n : EMAIL_WIDTH;
-});
 
 const finalHtmlContent = computed(() => buildEmailDocument());
 
@@ -864,7 +1049,6 @@ async function removeBlock(blockId) {
   const index = emailBlocks.value.findIndex(b => b.id === blockId);
   if (index > -1) {
     const block = emailBlocks.value[index];
-    const imageUrls = extractImageUrls(block);
     const label = blockTypes.find(t => t.type === block.type)?.label || 'Block';
 
     emailBlocks.value.splice(index, 1);
@@ -875,16 +1059,7 @@ async function removeBlock(blockId) {
     }
     updateContent();
     showNotice(`${label} deleted.`, 'Undo', undo);
-
-    // Remove the block's uploaded images from the server later, and only if no
-    // block (including a duplicate) or undo step still uses them. Deleting them
-    // straight away broke duplicates and made undo restore broken images.
-    if (imageUrls.length) {
-      setTimeout(() => {
-        const stillUsed = snapshotBlocks() + undoStack.value.join('') + redoStack.value.join('');
-        imageUrls.filter(url => !stillUsed.includes(url)).forEach(url => deleteImageFromServer(url));
-      }, 15000);
-    }
+    // Uploaded images are cleaned up by the server on save (CampaignImagePruner)
   }
 }
 
@@ -1228,25 +1403,24 @@ function updateNestedItem(blockId, colIdx, itemIndex, newDataPartial) {
   if (!items || !items[itemIndex]) return;
   const item = items[itemIndex];
   item.data = { ...(item.data || {}), ...(newDataPartial || {}) };
-  item.content = getBlockHtml(item.type, item.data);
+  item.content = getBlockHtml(item.type, item.data, item.type === 'image' ? { slotWidth: columnCellWidth(blk.data, colIdx) } : {});
   updateBlockData(blockId, { columns: cols });
 }
 
-async function removeNestedItem(blockId, colIdx, itemIndex) {
+// Uploaded image files are not deleted here: the server removes files the saved
+// campaign no longer uses when it is saved (CampaignImagePruner), so undo, a
+// duplicate, or leaving without saving never ends up with a broken image.
+function removeNestedItem(blockId, colIdx, itemIndex) {
   const blkIdx = emailBlocks.value.findIndex(b => b.id === blockId);
   if (blkIdx === -1) return;
   const blk = emailBlocks.value[blkIdx];
   const cols = normalizeCells(blk.data);
-  
-  // Extract and delete image if this item is an image
   const item = cols[colIdx].items[itemIndex];
-  const imageUrl = extractItemImageUrl(item);
-  if (imageUrl) {
-    await deleteImageFromServer(imageUrl);
-  }
-  
+  if (!item) return;
   cols[colIdx].items.splice(itemIndex, 1);
   updateBlockData(blockId, { columns: cols });
+  const label = blockTypes.find(t => t.type === item.type)?.label || 'Item';
+  showNotice(`${label} deleted.`, 'Undo', undo);
 }
 
 // ---- Moving items between cells, Columns blocks and the email itself -------
@@ -1420,15 +1594,9 @@ function openNestedEditor(blockId, colIdx, itemIndex) {
     textModalContent.value = item.data?.content || '';
     showTextEditor.value = true;
   } else if (item.type === 'image') {
-    imageCropSrc.value = item.data?.src || null;
-    imageFullWidth.value = item.data?.fullWidth || false;
-    loadImageSettings(item.data);
-    originalImageFile.value = null; // No original file when editing existing image
     imageCropModified.value = false;
-    enableCropTool.value = false; // Disable crop tool by default when editing
-    cropPreviewSrc.value = null;
-    showCropPreview.value = false;
     showImageUpload.value = true;
+    loadImageSettings(item.data); // also loads the image (and finds it in the library)
   } else if (item.type === 'button') {
     loadButtonEditor(item.data);
     showButtonEditor.value = true;
@@ -1524,6 +1692,44 @@ function gridWidths(data = {}) {
   if (cols === 3) return ['33.33%', '33.33%', '33.34%'];
   return data.ratio === '67-33' ? ['67%', '33%'] : data.ratio === '33-67' ? ['33%', '67%'] : ['50%', '50%'];
 }
+// ---- Real pixel widths (for Outlook's width attribute and image derives) ------
+// These mirror getBlockHtml's paddings and column math.
+// Horizontal padding (px) of a padding shorthand; non-px values count as 0
+function hPadding(css) {
+  const px = (t) => {
+    if (t === '0') return 0;
+    const m = /^(\d+(?:\.\d+)?)px$/i.exec(t || '');
+    return m ? parseFloat(m[1]) : 0;
+  };
+  const v = String(css ?? '').trim().split(/\s+/).filter(Boolean).map(px);
+  if (v.length === 1) return 2 * v[0];
+  if (v.length === 2 || v.length === 3) return 2 * v[1];
+  if (v.length >= 4) return v[1] + v[3];
+  return 0;
+}
+// Content width (px) of one cell of a Columns block
+function columnCellWidth(blockData, cellIdx, slot = EMAIL_WIDTH) {
+  const data = blockData || {};
+  const { cols } = gridShape(data);
+  const inner = slot - (data.fullWidth ? 0 : hPadding(data.padding || '15px 12px'));
+  const c = (Number(cellIdx) || 0) % cols;
+  let w = inner * (parseFloat(gridWidths(data)[c]) || 100 / cols) / 100;
+  let gapPx = 20;
+  const gm = String(data.gap || '20px').match(/^(\d+)px$/);
+  if (gm) gapPx = Math.max(0, parseInt(gm[1], 10));
+  const halfGap = Math.round(gapPx / 2);
+  w -= data.rowLines ? 24 : (c > 0 ? halfGap : 0) + (c < cols - 1 ? halfGap : 0);
+  return Math.max(1, Math.floor(w));
+}
+// Rendered width (px) of an image block whose width is a %, else null
+function imagePixelWidth(data, slot = EMAIL_WIDTH) {
+  const d = data || {};
+  const inner = slot - (d.fullWidth ? 0 : hPadding(d.padding || '0 35px'));
+  const m = /^(\d{1,3})%$/.exec(String(d.width ?? '').trim());
+  if (!m) return null;
+  return Math.max(1, Math.round(inner * parseInt(m[1], 10) / 100));
+}
+
 // Grid template for the canvas preview of a columns block
 function columnsGridTemplate(block) {
   return gridWidths(block.data || {}).map((w) => `minmax(0, ${parseFloat(w) || 1}fr)`).join(' ');
@@ -2183,7 +2389,45 @@ function createBlock(type) {
   };
 }
 
-function getBlockHtml(type, data) {
+// Header background image. Comes after the block's background colour, which
+// stays as the fallback (Outlook for Windows ignores CSS background images).
+// The plain url() line is for clients that drop the gradient line.
+// Sizes: cover fills the header (cropping the image), contain shows the whole
+// image, custom is a width in % of the header. Areas the image doesn't cover
+// show the background colour.
+const HEADER_BG_POSITIONS = ['top', 'center', 'bottom'];
+const HEADER_BG_POSITIONS_X = ['left', 'center', 'right'];
+const clampNum = (v, min, max, dflt) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : dflt; };
+function headerBgSizeCss(data) {
+  if (data.bgSize === 'contain') return 'contain';
+  if (data.bgSize === 'custom') return `${clampNum(data.bgWidth, 10, 200, 100)}% auto`;
+  return 'cover';
+}
+function headerBackgroundCss(data) {
+  const src = String(data?.bgImage || '').trim();
+  if (!src || /["'()\\<>]/.test(src)) return '';
+  const y = HEADER_BG_POSITIONS.includes(data.bgPosition) ? data.bgPosition : 'center';
+  const x = HEADER_BG_POSITIONS_X.includes(data.bgPosX) ? data.bgPosX : 'center';
+  const a = Math.min(80, Math.max(0, Number(data.bgOverlay) || 0)) / 100;
+  const layers = a > 0 ? `linear-gradient(rgba(0,0,0,${a}), rgba(0,0,0,${a})), url('${src}')` : `url('${src}')`;
+  const h = clampNum(data.bgHeight, 0, 1200, 0);
+  // The overlay layer always covers the whole header; the size applies to the image
+  const size = headerBgSizeCss(data);
+  const sizes = a > 0 ? `100% 100%, ${size}` : size;
+  const positions = a > 0 ? `center center, ${x} ${y}` : `${x} ${y}`;
+  return `; background-image: url('${src}'); background-image: ${layers}; background-size: ${size}; background-size: ${sizes}; background-position: ${x} ${y}; background-position: ${positions}; background-repeat: no-repeat${h ? `; min-height: ${h}px; box-sizing: border-box` : ''}`;
+}
+
+// ctx.slotWidth: px width of the space the block sits in (default: the email
+// width; a column cell's width for items inside Columns)
+function getBlockHtml(type, data, ctx = {}) {
+  // Read lazily: the default blocks are rendered before EMAIL_WIDTH is defined
+  const slotWidth = () => (Number(ctx?.slotWidth) > 0 ? Number(ctx.slotWidth) : EMAIL_WIDTH);
+  const escAttr = (v) => String(v ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
   const getPadding = (blockData) => {
     if (blockData.fullWidth) return '0';
     return blockData.padding || '15px 12px';
@@ -2308,13 +2552,13 @@ function getBlockHtml(type, data) {
       data = data || {};
       let logoHtml = '';
       if (data.logo) {
-        const logoImg = `<img src="${data.logo}" alt="${data.logoAlt || 'Logo'}" style="max-width: ${data.logoSize || '150px'}; height: auto; padding: ${data.logoPadding || '10px'}; display: block; margin-left: ${data.logoAlignment === 'left' ? '0' : data.logoAlignment === 'right' ? 'auto' : 'auto'}; margin-right: ${data.logoAlignment === 'left' ? 'auto' : data.logoAlignment === 'right' ? '0' : 'auto'};" />`;
-        logoHtml = data.logoUrl ? `<a href="${data.logoUrl}" style="display: block; text-align: ${data.logoAlignment || 'center'}; margin: 0 0 20px 0;">${logoImg}</a>` : `<div style="margin: 0 0 20px 0; text-align: ${data.logoAlignment || 'center'};">${logoImg}</div>`;
+        const logoImg = `<img src="${escAttr(data.logo)}" alt="${escAttr(data.logoAlt || 'Logo')}" style="max-width: ${data.logoSize || '150px'}; height: auto; padding: ${data.logoPadding || '10px'}; display: block; margin-left: ${data.logoAlignment === 'left' ? '0' : data.logoAlignment === 'right' ? 'auto' : 'auto'}; margin-right: ${data.logoAlignment === 'left' ? 'auto' : data.logoAlignment === 'right' ? '0' : 'auto'};" />`;
+        logoHtml = data.logoUrl ? `<a href="${escAttr(data.logoUrl)}" style="display: block; text-align: ${data.logoAlignment || 'center'}; margin: 0 0 20px 0;">${logoImg}</a>` : `<div style="margin: 0 0 20px 0; text-align: ${data.logoAlignment || 'center'};">${logoImg}</div>`;
       }
       const titleHtml = data.title ? `<h1 style="margin: 0; font-size: ${data.titleSize || '28px'}; font-weight: ${data.titleBold ? '700' : '300'}; line-height: 1.2;">${formatPlainText(data.title)}</h1>` : '';
       const subtitleHtml = data.subtitle ? `<p style="margin: 10px 0 0 0; opacity: 0.9; font-size: ${data.subtitleSize || '14px'};">${formatPlainText(data.subtitle)}</p>` : '';
       const headerStyles = getBlockStyles(data);
-      return `<div class="header-block" style="color: ${data.textColor || '#ffffff'}; padding: ${getPadding(data)}; text-align: center; border-radius: 8px 8px 0 0; ${headerStyles}">${logoHtml}${titleHtml}${subtitleHtml}</div>`;
+      return `<div class="header-block" style="color: ${data.textColor || '#ffffff'}; padding: ${getPadding(data)}; text-align: center; border-radius: 8px 8px 0 0; ${headerStyles}${headerBackgroundCss(data)}">${logoHtml}${titleHtml}${subtitleHtml}</div>`;
     case 'text':
       data = data || {};
       const textStyles = getBlockStyles(data);
@@ -2379,11 +2623,6 @@ function getBlockHtml(type, data) {
       // Rebuild <img> from preserved authored attributes: numeric dimensions
       // become px CSS + HTML attrs; %/auto keep their units; authored inline
       // styles are appended last so author CSS wins over the defaults.
-      const escAttr = (v) => String(v)
-        .replace(/&/g, '&amp;')
-        .replace(/"/g, '&quot;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
       const cssDim = (v) => {
         const s = String(v ?? '').trim();
         if (!s) return '';
@@ -2391,8 +2630,14 @@ function getBlockHtml(type, data) {
       };
       const imgWidthCss = cssDim(data.width) || '100%';
       const imgHeightCss = cssDim(data.height) || 'auto';
-      const imgWidthAttr = /^\d+$/.test(String(data.width ?? '').trim())
+      let imgWidthAttr = /^\d+$/.test(String(data.width ?? '').trim())
         ? ` width="${escAttr(String(data.width).trim())}"` : '';
+      // Outlook for Windows ignores CSS % widths: give it the real pixel width
+      // (the CSS % stays for every other client)
+      if (data.src && !imgWidthAttr) {
+        const px = imagePixelWidth(data, slotWidth());
+        if (px) imgWidthAttr = ` width="${px}"`;
+      }
       const imgHeightAttr = /^\d+$/.test(String(data.height ?? '').trim())
         ? ` height="${escAttr(String(data.height).trim())}"` : '';
       const imgClassAttr = data.class ? ` class="${escAttr(data.class)}"` : '';
@@ -2422,10 +2667,14 @@ function getBlockHtml(type, data) {
         data = data || {};
         const { cols, rows: rowCount } = gridShape(data);
         const cells = normalizeCells(data);
-        const getInner = (cell) => (Array.isArray(cell?.items) ? cell.items : []).map(it => {
+        const slot = slotWidth();
+        const getInner = (cell, c) => (Array.isArray(cell?.items) ? cell.items : []).map(it => {
           if (!it) return '';
           // Text inside a cell has no padding of its own
           if (it.type === 'text' && it.data) return getBlockHtml('text', { ...it.data, padding: '0' });
+          // Images are always rebuilt for this cell's width (Outlook width attribute),
+          // so moved items and older cached HTML get the right size
+          if (it.type === 'image') return getBlockHtml('image', it.data || {}, { slotWidth: columnCellWidth(data, c, slot) });
           return it.content || getBlockHtml(it.type || 'text', it.data || {});
         }).join('');
         let gapPx = 20;
@@ -2449,7 +2698,7 @@ function getBlockHtml(type, data) {
                   c < cols - 1 ? `padding-right: ${halfGap}px;` : '',
                   r < rowCount - 1 ? `padding-bottom: ${gapPx}px;` : '',
                 ].join(' ');
-            tds.push(`<td${colClass} align="${align}" valign="${valign}" width="${widths[c]}" style="width: ${widths[c]}; text-align: ${align}; vertical-align: ${valign}; ${pad}">${getInner(cells[r * cols + c])}</td>`);
+            tds.push(`<td${colClass} align="${align}" valign="${valign}" width="${widths[c]}" style="width: ${widths[c]}; text-align: ${align}; vertical-align: ${valign}; ${pad}">${getInner(cells[r * cols + c], c)}</td>`);
           }
           trs.push(`<tr>${tds.join('')}</tr>`);
         }
@@ -2533,16 +2782,10 @@ function editBlock(blockId) {
   const block = emailBlocks.value.find(b => b.id === blockId);
   if (block) {
     if (block.type === 'image') {
-      // Preload current image and spacing settings
-      imageCropSrc.value = block.data?.src || null;
-      imageFullWidth.value = block.data?.fullWidth || false;
-      loadImageSettings(block.data);
-      originalImageFile.value = null; // No original file when editing existing image
+      // Load the image and its settings (and find it in the library)
       imageCropModified.value = false;
-      enableCropTool.value = false; // Disable crop tool by default when editing
-      cropPreviewSrc.value = null;
-      showCropPreview.value = false;
       showImageUpload.value = true;
+      loadImageSettings(block.data);
     } else if (block.type === 'button') {
       // Pre-populate button editor with current values
       loadButtonEditor(block.data);
@@ -2569,6 +2812,15 @@ function editBlock(blockId) {
       headerLogoAlignment.value = block.data?.logoAlignment || 'center';
       headerLogoSize.value = block.data?.logoSize || '150px';
       headerLogoPadding.value = block.data?.logoPadding || '10px';
+      headerBgImage.value = block.data?.bgImage || '';
+      headerBgPosition.value = block.data?.bgPosition || 'center';
+      headerBgPosX.value = block.data?.bgPosX || 'center';
+      headerBgSize.value = block.data?.bgSize || 'cover';
+      headerBgWidth.value = Number(block.data?.bgWidth) || 100;
+      headerBgHeight.value = Number(block.data?.bgHeight) || 0;
+      headerBgOverlay.value = Number(block.data?.bgOverlay) || 0;
+      headerBgError.value = '';
+      newHeaderEditSession();
       showHeaderEditor.value = true;
     } else if (block.type === 'footer') {
       footerContent.value = block.data?.content || 'Thanks for reading! Forward this to someone who might find it useful.';
@@ -2670,9 +2922,7 @@ const headerLogoDragOver = ref(false);
 function onHeaderLogoDrop(event) {
   headerLogoDragOver.value = false;
   const file = event.dataTransfer?.files?.[0];
-  if (file && file.type.startsWith('image/')) {
-    handleHeaderLogoUpload({ target: { files: [file] } });
-  }
+  if (file) handleHeaderLogoUpload({ target: { files: [file] } });
 }
 
 // Divider / Spacer editor state ('divider' | 'spacer' | null)
@@ -2721,120 +2971,42 @@ function updateBlockData(blockId, newData) {
   }
 }
 
-function handleImageUpload(event) {
-  const file = event.target.files[0];
-  if (file) {
-    originalImageFile.value = file; // Store original file
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      imageCropSrc.value = e.target.result;
-      imageCropModified.value = false; // Reset crop state for new image
-      enableCropTool.value = false; // Disable crop tool by default for new uploads
-      cropPreviewSrc.value = null; // Reset preview
-      showCropPreview.value = false; // Hide preview
-      // Force VueCropper to refresh with new image
-      nextTick(() => {
-        if (imageCropper.value) {
-          imageCropper.value.replace(e.target.result);
-          // Setup event listeners (will be called again on ready event, but that's ok)
-          setupCropEventListeners();
-        }
-      });
-    };
-    reader.readAsDataURL(file);
+// ---- Image dialog: uploads, library, crop and save ---------------------------
+
+// After an upload: follow the folder it actually landed in (a stale remembered
+// folder falls back to Uploads on the server)
+function followUploadFolder(media) {
+  if (media && media.folder_id != null && media.folder_id !== uploadFolderId.value) {
+    uploadFolderId.value = media.folder_id;
   }
 }
 
-// Helper function to extract image URLs from block data
-function extractImageUrls(block) {
-  const urls = [];
-  
-  if (!block) return urls;
-  
-  // Check if this is an image block
-  if (block.type === 'image' && block.data?.src) {
-    urls.push(block.data.src);
-  }
-  
-  // Check if this is a header with a logo
-  if (block.type === 'header' && block.data?.logo) {
-    urls.push(block.data.logo);
-  }
-  
-  // Check for columns with nested items
-  if (block.type === 'columns' && block.data?.columns) {
-    const cols = normalizeCells(block.data);
-    cols.forEach(col => {
-      if (col.items) {
-        col.items.forEach(item => {
-          if (item.type === 'image' && item.data?.src) {
-            urls.push(item.data.src);
-          }
-        });
-      }
-    });
-  }
-  
-  return urls;
-}
-
-// Helper function to extract image URL from a nested item
-function extractItemImageUrl(item) {
-  if (!item) return null;
-  if (item.type === 'image' && item.data?.src) {
-    return item.data.src;
-  }
-  return null;
-}
-
-// Helper function to delete an image from the server
-async function deleteImageFromServer(imageUrl) {
-  if (!imageUrl) return;
-  
-  // Only delete images from campaign or temp folders
-  if (!imageUrl.includes('/newsletters/campaign-') && !imageUrl.includes('/newsletters/tmp/')) {
+async function handleImageUpload(event) {
+  const input = event?.target;
+  const file = input?.files?.[0];
+  if (!file) return;
+  // A save in progress would be silently discarded (its result is ignored once
+  // the dialog's sequence moves on), so the source can't change meanwhile.
+  if (imageSaving.value) {
+    if (input && 'value' in input) input.value = '';
     return;
   }
-  
+  imageError.value = '';
+  cancelPendingImageWork();
+  const seq = imageEditorSeq;
+  imageUploading.value = true;
   try {
-    const csrf = document.head.querySelector('meta[name="csrf-token"]')?.content;
-    const deleteUrl = (typeof route === 'function')
-      ? route('image.delete')
-      : (typeof window !== 'undefined' && typeof window.route === 'function')
-        ? window.route('image.delete')
-        : window.asset('api/image-delete');
-    
-    const payload = { url: imageUrl };
-    if (props.campaignId) {
-      payload.campaign_id = props.campaignId;
-    } else if (props.tempKey) {
-      payload.temp_key = props.tempKey;
-    }
-    
-    await axios.delete(deleteUrl, {
-      data: payload,
-      headers: {
-        ...(csrf ? { 'X-CSRF-TOKEN': csrf } : {}),
-        Accept: 'application/json',
-      },
-    });
-  } catch (e) {
-    console.warn('Failed to delete image from server:', e);
-  }
-}
-
-// Generate crop preview
-async function generateCropPreview() {
-  if (!imageCropModified.value || !imageCropper.value) return;
-  
-  try {
-    const canvas = imageCropper.value.getCroppedCanvas({ width: imageMaxWidth.value });
-    if (canvas) {
-      cropPreviewSrc.value = canvas.toDataURL('image/jpeg', 0.92);
-      showCropPreview.value = true;
+    const media = await uploadMedia(file, { folderId: uploadFolderId.value });
+    followUploadFolder(media);
+    if (seq === imageEditorSeq && showImageUpload.value) {
+      setImageSource(media);
+      imageLoadedKey.value = null;
     }
   } catch (e) {
-    console.error('Failed to generate preview:', e);
+    if (seq === imageEditorSeq) imageError.value = errorMessage(e);
+  } finally {
+    if (seq === imageEditorSeq) imageUploading.value = false;
+    if (input && 'value' in input) input.value = '';
   }
 }
 
@@ -2849,14 +3021,14 @@ function setupCropEventListeners() {
           cropperEl.removeEventListener(eventName, cropEventHandler.value);
         });
       }
-      
+
       // Create and store new handler
       cropEventHandler.value = () => {
         if (enableCropTool.value) {
           imageCropModified.value = true;
         }
       };
-      
+
       // Add event listeners
       ['crop', 'zoom', 'cropmove'].forEach(eventName => {
         cropperEl.addEventListener(eventName, cropEventHandler.value);
@@ -2865,124 +3037,206 @@ function setupCropEventListeners() {
   }
 }
 
-// Called when cropper is ready (for both new uploads and existing images)
+// Called when the cropper has loaded an image (also after replace()).
+// cropperjs only applies :auto-crop when it starts, so the saved crop box is
+// put back here.
 function onCropperReady() {
   setupCropEventListeners();
+  cropperReady = true;
+  const c = imageCropper.value;
+  if (!c) return;
+  try {
+    const d = c.getImageData?.();
+    if (!imageMediaId.value && d?.naturalWidth && d?.naturalHeight) {
+      imageNatural.value = { w: Math.round(d.naturalWidth), h: Math.round(d.naturalHeight) };
+    }
+    if (imageCrop.value) {
+      enableCropTool.value = true;
+      c.crop();
+      c.setData({ ...imageCrop.value });
+    }
+  } catch (e) {
+    console.warn('Could not restore the crop box', e);
+  }
 }
 
 // Toggle crop tool
 function toggleCropTool() {
   enableCropTool.value = !enableCropTool.value;
-  if (!enableCropTool.value) {
-    // Reset crop when disabling
+  const c = imageCropper.value;
+  if (enableCropTool.value) {
+    c?.crop();
+  } else {
+    imageCrop.value = null;
     imageCropModified.value = false;
-    cropPreviewSrc.value = null;
-    showCropPreview.value = false;
-    if (imageCropper.value) {
-      imageCropper.value.reset();
-    }
+    c?.clear();
   }
 }
 
-async function cropAndSaveImage() {
-  imageError.value = '';
-  imageSaving.value = true;
+function resetImageCrop() {
+  imageCrop.value = null;
+  imageCropModified.value = false;
+  const c = imageCropper.value;
+  if (!c) return;
+  c.clear();
+  if (enableCropTool.value) {
+    // A fresh crop box over the whole image
+    c.reset();
+    c.crop();
+  }
+}
+
+// The crop box in natural px of the original, or null (no crop / too small)
+function readCropRect() {
+  const c = imageCropper.value;
+  if (!cropperReady || !c) return imageCrop.value; // not loaded yet: keep what was there
+  if (!enableCropTool.value) return null;
+  let d;
   try {
-    let blob;
-    
-    // If crop was modified, handle cropping workflow
-    if (imageCropModified.value) {
-      // Show preview before saving if cropped
-      if (!showCropPreview.value) {
-        await generateCropPreview();
-        return; // Don't save yet, show preview first
-      }
-      
-      // Crop was modified and preview confirmed, convert preview to blob
-      if (cropPreviewSrc.value) {
-        // Convert data URL to blob
-        const response = await fetch(cropPreviewSrc.value);
-        blob = await response.blob();
+    d = c.getData(true);
+  } catch (e) {
+    return imageCrop.value;
+  }
+  if (!d || !(d.width >= 10 && d.height >= 10)) return null;
+  const rect = {
+    x: Math.max(0, Math.round(d.x)),
+    y: Math.max(0, Math.round(d.y)),
+    width: Math.round(d.width),
+    height: Math.round(d.height),
+  };
+  // Restoring a crop box can move it by a pixel: keep the saved one then
+  const old = imageCrop.value;
+  if (old && ['x', 'y', 'width', 'height'].every((k) => Math.abs(old[k] - rect[k]) <= 1)) return old;
+  return rect;
+}
+
+// Slot width (px) of what the image dialog edits: the email, or a column cell
+function editTargetSlotWidth() {
+  const n = editingNested.value;
+  if (n) {
+    const blk = emailBlocks.value.find((b) => b.id === n.blockId);
+    if (blk) return columnCellWidth(blk.data, n.colIdx);
+  }
+  return EMAIL_WIDTH;
+}
+
+// The block / column item data the image dialog edits, as stored
+function currentBlockData(target) {
+  if (target?.nested) {
+    const { blockId, colIdx, itemIndex } = target.nested;
+    return getNestedItem(blockId, colIdx, itemIndex)?.data || null;
+  }
+  const id = target ? target.blockId : editingBlock.value;
+  return emailBlocks.value.find((b) => b.id === id)?.data || null;
+}
+
+// Pixel width the image will be shown at (the edited copy is made at 2x this)
+function currentDisplayWidth() {
+  const target = editingNested.value ? { nested: editingNested.value } : { blockId: editingBlock.value };
+  const stored = currentBlockData(target) || {};
+  const px = imagePixelWidth({
+    padding: stored.padding,
+    fullWidth: imageFullWidth.value,
+    width: `${imageFullWidth.value ? 100 : imageWidthPct.value}%`,
+  }, editTargetSlotWidth());
+  return Math.min(1400, Math.max(10, px || EMAIL_WIDTH));
+}
+const imageOptionsHintShown = computed(() => !imageMediaId.value && !!imageCropSrc.value && !imageResolving.value);
+const imageDisplayWidthPx = computed(() => (showImageUpload.value ? currentDisplayWidth() : null));
+
+// Live preview box (decorative; the email gets the server-made image)
+const imagePreviewStyle = computed(() => {
+  if (!imagePreviewSrc.value) return null;
+  const a = Math.min(80, Math.max(0, Number(imageDarken.value) || 0)) / 100;
+  const nat = imageNatural.value;
+  const crop = imageMediaId.value ? imageCrop.value : null;
+  const fill = imageMediaId.value && imageSizeMode.value === 'fill';
+  let ratio = null;
+  let size = 'cover';
+  let position = IMAGE_FOCUS_CSS[fill ? imageFocus.value : 'center'] || 'center center';
+  if (fill) {
+    ratio = `${imageDisplayWidthPx.value || 600} / ${imageFillHeight.value || 240}`;
+  } else if (crop) {
+    ratio = `${crop.width} / ${crop.height}`;
+    if (nat?.w && nat?.h) {
+      size = `${(nat.w / crop.width) * 100}% ${(nat.h / crop.height) * 100}%`;
+      const px = nat.w > crop.width ? (crop.x / (nat.w - crop.width)) * 100 : 0;
+      const py = nat.h > crop.height ? (crop.y / (nat.h - crop.height)) * 100 : 0;
+      position = `${px}% ${py}%`;
+    }
+  } else if (nat?.w && nat?.h) {
+    ratio = `${nat.w} / ${nat.h}`;
+  }
+  const marginLeft = imageAlign.value === 'left' ? '0' : 'auto';
+  const marginRight = imageAlign.value === 'right' ? '0' : 'auto';
+  return {
+    width: `${imageFullWidth.value ? 100 : imageWidthPct.value}%`,
+    aspectRatio: ratio || '3 / 2',
+    marginLeft,
+    marginRight,
+    backgroundImage: `linear-gradient(rgba(0,0,0,${a}), rgba(0,0,0,${a})), ${cssUrl(imagePreviewSrc.value)}`,
+    backgroundSize: `100% 100%, ${size}`,
+    backgroundPosition: `center center, ${position}`,
+    backgroundRepeat: 'no-repeat',
+  };
+});
+
+// Edge to edge always fills the width
+watch(imageFullWidth, (on) => { if (on) imageWidthPct.value = 100; });
+
+async function cropAndSaveImage() {
+  if (!imageCropSrc.value || imageSaving.value) return;
+  const target = editingNested.value ? { nested: { ...editingNested.value } } : { blockId: editingBlock.value };
+  const seq = imageEditorSeq;
+  imageSaving.value = true;
+  imageError.value = '';
+  try {
+    imageCrop.value = imageMediaId.value ? readCropRect() : null;
+    let patch;
+    if (imageMediaId.value) {
+      const displayWidth = currentDisplayWidth();
+      const current = currentBlockData(target);
+      if (imageLoadedKey.value && settingsKey() === imageLoadedKey.value && current?.src) {
+        // Nothing that changes the picture: keep the image as it is
+        patch = { src: current.src, ...imageSettingsData(), displayWidth: current.displayWidth ?? displayWidth };
       } else {
-        console.error('No crop preview available');
-        return;
+        const fill = imageSizeMode.value === 'fill';
+        const res = await deriveMedia(imageMediaId.value, {
+          mode: imageSizeMode.value,
+          display_width: displayWidth,
+          height: fill ? imageFillHeight.value : undefined,
+          focus: fill ? imageFocus.value : undefined,
+          darken: imageDarken.value,
+          crop: imageCrop.value,
+        });
+        patch = { src: res.url, derivedId: res.derived ? res.id : null, ...imageSettingsData(), displayWidth };
       }
-    } else if (originalImageFile.value) {
-      // New upload without crop modifications - use original file
-      blob = originalImageFile.value;
-    } else if (imageCropSrc.value && !/^data:/i.test(imageCropSrc.value)) {
-      // Existing (or pasted) image, not re-cropped: keep its URL. Re-encoding it
-      // re-uploaded an identical copy and failed for images on other sites.
-      applyImageData({ src: imageCropSrc.value, ...imageSettingsData() });
-      closeImageEditorAfterSave();
-      return;
-    } else if (imageCropSrc.value) {
-      // Editing existing image without crop - convert current image to blob
-      const canvas = imageCropper.value?.getCroppedCanvas({ 
-        width: imageCropper.value.getImageData().naturalWidth,
-        height: imageCropper.value.getImageData().naturalHeight
-      });
-      if (!canvas) return;
-
-      blob = await new Promise((resolve, reject) => {
-        try {
-          canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Failed to generate image blob.'))), 'image/jpeg', 0.92);
-        } catch (e) {
-          reject(e);
-        }
-      });
     } else {
-      return; // No file to save
+      // Not a library image: saved as entered (the server never fetches it)
+      const current = currentBlockData(target);
+      const src = imageOriginalSrc.value || imageCropSrc.value || current?.src;
+      patch = { src, derivedId: null, displayWidth: null, ...imageSettingsData() };
     }
-
-    // Upload to campaign-specific or temp folder via controller routing
-    const slug = (props.campaignName || 'newsletter')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'newsletter';
-    const uniqueName = `${slug}-${Date.now()}`;
-
-    const formData = new FormData();
-    formData.append('file', blob, 'image.jpg');
-    formData.append('name', uniqueName);
-    formData.append('folder', 'images/newsletters');
-    if (props.campaignId) {
-      formData.append('campaign_id', props.campaignId);
-    } else if (props.tempKey) {
-      formData.append('temp_key', props.tempKey);
-    }
-
-    const csrf = document.head.querySelector('meta[name="csrf-token"]')?.content;
-    const uploadUrl = (typeof route === 'function')
-      ? route('image.upload')
-      : (typeof window !== 'undefined' && typeof window.route === 'function')
-        ? window.route('image.upload')
-        : window.asset('api/image-upload');
-    const resp = await axios.post(uploadUrl, formData, {
-      headers: {
-        ...(csrf ? { 'X-CSRF-TOKEN': csrf } : {}),
-        Accept: 'application/json',
-      },
-    });
-
-    let url = resp.data.url;
-    if (typeof url === 'string' && url.startsWith('/')) {
-      // Fallback normalization to absolute URL
-      url = `${window.location.origin}${url}`;
-    }
-    applyImageData({ src: url, ...imageSettingsData() });
+    if (seq !== imageEditorSeq) return; // the dialog was closed meanwhile
+    applyToTarget(target, patch);
     closeImageEditorAfterSave();
   } catch (e) {
-    imageError.value = "Couldn't save the image. Check your connection and try again.";
+    if (seq === imageEditorSeq) imageError.value = errorMessage(e);
   } finally {
     imageSaving.value = false;
   }
 }
 
-// Write data to the block (or nested column / table-list item) being edited
-function applyImageData(data) {
-  applyToEditTarget(data);
+// Write data to the block (or nested column item) captured when saving started
+function applyToTarget(target, data) {
+  if (target?.nested) {
+    const { blockId, colIdx, itemIndex } = target.nested;
+    updateNestedItem(blockId, colIdx, itemIndex, data);
+  } else if (target?.blockId) {
+    updateBlockData(target.blockId, data);
+  }
 }
+// Write data to the block (or nested column / table-list item) being edited
 function applyToEditTarget(data) {
   if (editingNested.value) {
     const { blockId, colIdx, itemIndex } = editingNested.value;
@@ -2992,197 +3246,187 @@ function applyToEditTarget(data) {
   }
 }
 
+function resetImageEditorState() {
+  imageEditorSeq++;
+  showImageUpload.value = false;
+  imageCropSrc.value = null;
+  imageCropModified.value = false;
+  enableCropTool.value = false;
+  cropperReady = false;
+  imageMediaId.value = null;
+  imageOriginalSrc.value = null;
+  imagePreviewSrc.value = null;
+  imageNatural.value = null;
+  applyImageOptions(null);
+  imageUploading.value = false;
+  imageResolving.value = false;
+  imageLoadedKey.value = null;
+  imageDragOver.value = false;
+  if (imageFileInput.value) imageFileInput.value.value = '';
+}
+
 function closeImageEditorAfterSave() {
   try {
-    // Close modal and reset all states
-    showImageUpload.value = false;
-    imageCropSrc.value = null;
+    resetImageEditorState();
     editingNested.value = null;
-    imageCropModified.value = false;
-    enableCropTool.value = false;
-    cropPreviewSrc.value = null;
-    showCropPreview.value = false;
-    originalImageFile.value = null;
-    // Reset file input
-    if (imageFileInput.value) {
-      imageFileInput.value.value = '';
-    }
   } catch (e) {
     // ignore
   }
 }
 
+function closeImageEditor() {
+  if (imageSaving.value) return;
+  resetImageEditorState();
+  editingBlock.value = null;
+  editingNested.value = null;
+}
+
 // Drag-and-drop / pasted URL for the image dialog
 function onImageDrop(event) {
   imageDragOver.value = false;
+  if (imageSaving.value) return;
   const file = event.dataTransfer?.files?.[0];
-  if (file && file.type.startsWith('image/')) {
-    handleImageUpload({ target: { files: [file] } });
+  if (!file) return;
+  if (!ALLOWED_TYPES.includes(file.type)) {
+    imageError.value = 'Use a JPG, PNG, GIF or WebP image.';
+    return;
   }
+  handleImageUpload({ target: { files: [file] } });
 }
 
 function useImageUrl() {
+  if (imageSaving.value) return;
   const url = imageUrlInput.value.trim();
   if (!/^https?:\/\//i.test(url)) {
     imageError.value = 'Enter an image address starting with https://';
     return;
   }
   imageError.value = '';
-  originalImageFile.value = null;
+  cancelPendingImageWork();
   imageCropModified.value = false;
   enableCropTool.value = false;
+  cropperReady = false;
+  imageMediaId.value = null; // options stay off for images from other sites
+  imageOriginalSrc.value = url;
+  imagePreviewSrc.value = url;
+  imageNatural.value = null;
+  applyImageOptions(null);
+  imageLoadedKey.value = null;
   imageCropSrc.value = url;
 }
 
-// Handle header logo upload
-  async function handleHeaderLogoUpload(event) {
-    const file = event.target.files[0];
-    if (!file) return;
-
-    // Check file size (100KB limit)
-    const maxSize = 100 * 1024; // 100KB in bytes
-    if (file.size > maxSize) {
-      // File exceeds size limit, show warning to user
-      console.warn(`Logo file size (${(file.size / 1024).toFixed(1)}KB) exceeds 100KB limit. Auto-optimizing...`);
-      
-      // For now, we'll still upload the file but could implement client-side resizing in the future
-      // This would require additional image processing libraries
-    }
-
-    try {
-      const formData = new FormData();
-      formData.append('file', file);
-      formData.append('name', `header-logo-${Date.now()}`);
-      formData.append('folder', 'images/newsletters/logos');
-
-      const csrf = document.head.querySelector('meta[name="csrf-token"]')?.content;
-      const uploadUrl = (typeof route === 'function')
-        ? route('image.upload')
-        : (typeof window !== 'undefined' && typeof window.route === 'function')
-          ? window.route('image.upload')
-          : window.asset('api/image-upload');
-      
-      const resp = await axios.post(uploadUrl, formData, {
-        headers: {
-          ...(csrf ? { 'X-CSRF-TOKEN': csrf } : {}),
-          'Accept': 'application/json',
-        },
-      });
-
-      let url = resp.data.url;
-      if (typeof url === 'string' && url.startsWith('/')) {
-        url = `${window.location.origin}${url}`;
-      }
-      
-      // Update the header logo in the UI
-      headerLogo.value = url;
-      
-      // Set default alt text to filename if not already set
-      if (!headerLogoAlt.value) {
-        headerLogoAlt.value = file.name.replace(/\.[^/.]+$/, ''); // Remove extension
-      }
-      
-      // Find and update the header block in the email content
-      const headerBlock = emailBlocks.value.find(block => block.type === 'header');
-      if (headerBlock) {
-        // Update the header block with the new logo URL and alt text
-        headerBlock.data = {
-          ...headerBlock.data,
-          logo: url,
-          logoAlt: headerLogoAlt.value,
-          logoUrl: headerLogoUrl.value,
-          logoAlignment: headerLogoAlignment.value,
-          logoSize: headerLogoSize.value,
-          logoPadding: headerLogoPadding.value
-        };
-        
-        // Trigger content update to save the changes
-        updateContent();
-      }
-  } catch (e) {
-    console.error('Logo upload failed:', e);
+// ---- Library modal ----------------------------------------------------------
+function openMediaLibrary(target) {
+  mediaPickTarget.value = target;
+  showMediaLibrary.value = true;
+}
+function closeMediaLibrary() {
+  showMediaLibrary.value = false;
+  mediaPickTarget.value = null;
+}
+function onMediaSelected(media) {
+  if (!media) return;
+  const target = mediaPickTarget.value;
+  if (target === 'image' && showImageUpload.value) {
+    cancelPendingImageWork();
+    setImageSource(media);
+    imageLoadedKey.value = null;
+  } else if (target === 'headerBg') {
+    headerBgImage.value = media.url;
+    headerBgError.value = '';
+    if (!Number(headerBgOverlay.value)) headerBgOverlay.value = 30;
+  } else if (target === 'headerLogo') {
+    headerLogo.value = media.url;
+    headerLogoError.value = '';
+    if (!String(headerLogoAlt.value || '').trim()) headerLogoAlt.value = media.name || '';
   }
+  closeMediaLibrary();
 }
 
-// Logo Library Management
-async function fetchHeaderLogos() {
+async function handleHeaderBgUpload(event) {
+  const file = event?.target?.files?.[0];
+  if (event?.target && 'value' in event.target) event.target.value = '';
+  if (!file) return;
+  headerBgError.value = '';
+  if (!ALLOWED_TYPES.includes(file.type)) {
+    headerBgError.value = 'Use a JPG, PNG, GIF or WebP image.';
+    return;
+  }
+  if (file.size > MAX_UPLOAD_BYTES) {
+    headerBgError.value = 'That image is over 15 MB. Use a smaller one (about 1400px wide is plenty).';
+    return;
+  }
+  const seq = headerEditSeq;
+  headerBgUploading.value = true;
   try {
-    const resp = await axios.get(route('newsletter.logos.index'));
-    headerLogos.value = Array.isArray(resp.data?.logos) ? resp.data.logos : [];
+    const media = await uploadMedia(file, { folderId: uploadFolderId.value });
+    followUploadFolder(media);
+    if (seq !== headerEditSeq || !showHeaderEditor.value) return; // editor closed or reopened meanwhile
+    headerBgImage.value = media.url;
+    if (!headerBgOverlay.value) headerBgOverlay.value = 30;
   } catch (e) {
-    console.error('Failed to fetch logos', e);
-    headerLogos.value = [];
+    if (seq === headerEditSeq) headerBgError.value = errorMessage(e);
+  } finally {
+    if (seq === headerEditSeq) headerBgUploading.value = false;
   }
 }
+// Header height that shows the image at its own proportions across the email
+// width (or the chosen custom width)
+const headerBgFitError = ref('');
+function fitHeaderHeightToImage() {
+  headerBgFitError.value = '';
+  const img = new window.Image(); // "Image" here is the TipTap extension
+  img.onload = () => {
+    const widthPct = headerBgSize.value === 'custom' ? clampNum(headerBgWidth.value, 10, 200, 100) : 100;
+    headerBgHeight.value = Math.round(EMAIL_WIDTH * (widthPct / 100) * img.naturalHeight / img.naturalWidth);
+  };
+  img.onerror = () => { headerBgFitError.value = 'Could not read the image size.'; };
+  img.src = headerBgImage.value;
+}
+const HEADER_BG_GRID = ['top', 'center', 'bottom'].flatMap((y) => ['left', 'center', 'right'].map((x) => ({ x, y })));
 
-function openLogoLibrary() {
-  showLogoLibrary.value = true;
-  fetchHeaderLogos();
+function onHeaderBgDrop(event) {
+  headerBgDragOver.value = false;
+  const file = event.dataTransfer?.files?.[0];
+  if (file) handleHeaderBgUpload({ target: { files: [file] } });
 }
 
-function closeLogoLibrary() {
-  showLogoLibrary.value = false;
-}
-
-function selectLogoFromLibrary(logo) {
-  if (!logo) return;
-  headerLogo.value = logo.url;
-  if (!headerLogoAlt.value) {
-    headerLogoAlt.value = (logo.filename || 'Logo').replace(/\.[^/.]+$/, '');
+// Header logo upload (into the image library). The new logo reaches the
+// header through the editor's live preview (headerPayload).
+async function handleHeaderLogoUpload(event) {
+  const input = event?.target;
+  const file = input?.files?.[0];
+  if (input && 'value' in input) input.value = '';
+  if (!file) return;
+  headerLogoError.value = '';
+  headerLogoHint.value = '';
+  const fail = (msg) => {
+    headerLogoError.value = msg;
+    toast(msg, { variant: 'error' });
+  };
+  if (!ALLOWED_TYPES.includes(file.type)) {
+    fail("Use a JPG, PNG, GIF or WebP image. SVG isn't supported in emails.");
+    return;
   }
-  showLogoLibrary.value = false;
-}
-
-async function deleteLogoFromLibrary(logo) {
-  if (!logo || !logo.filename) return;
-  if (!(await confirmDialog(`Delete logo "${logo.filename}"? Emails already sent keep their copy.`, { danger: true, title: 'Delete logo', confirmText: 'Delete' }))) return;
+  if (file.size > MAX_UPLOAD_BYTES) {
+    fail('That image is over 15 MB.');
+    return;
+  }
+  if (file.size > 100 * 1024) {
+    headerLogoHint.value = `This logo is ${Math.round(file.size / 1024)} KB. Logos over 100 KB load slowly in email; a smaller file works better.`;
+  }
+  const seq = headerEditSeq;
+  headerLogoUploading.value = true;
   try {
-    const csrf = document.head.querySelector('meta[name="csrf-token"]')?.content;
-    await axios.delete(window.asset(`api/newsletter/logos/${encodeURIComponent(logo.filename)}`), {
-      headers: {
-        ...(csrf ? { 'X-CSRF-TOKEN': csrf } : {}),
-        Accept: 'application/json',
-      },
-    });
-    await fetchHeaderLogos();
+    const media = await uploadMedia(file, { folderId: uploadFolderId.value });
+    followUploadFolder(media);
+    if (seq !== headerEditSeq || !showHeaderEditor.value) return; // editor closed or reopened meanwhile
+    headerLogo.value = media.url;
+    if (!String(headerLogoAlt.value || '').trim()) headerLogoAlt.value = media.name || '';
   } catch (e) {
-    console.error('Failed to delete logo', e);
-    toast('The logo could not be deleted.', { variant: 'error' });
-  }
-}
-
-async function renameLogoFromLibrary(logo) {
-  if (!logo || !logo.filename) return;
-  const newName = await promptDialog('New file name (the extension is optional).', { title: 'Rename logo', defaultValue: logo.filename, required: true, confirmText: 'Rename' });
-  if (!newName || newName === logo.filename) return;
-  try {
-    const csrf = document.head.querySelector('meta[name="csrf-token"]')?.content;
-    await axios.put(window.asset(`api/newsletter/logos/${encodeURIComponent(logo.filename)}/rename`), { new_name: newName }, {
-      headers: {
-        ...(csrf ? { 'X-CSRF-TOKEN': csrf } : {}),
-        Accept: 'application/json',
-      },
-    });
-    await fetchHeaderLogos();
-  } catch (e) {
-    console.error('Failed to rename logo', e);
-    toast(e.response?.data?.message || 'The logo could not be renamed.', { variant: 'error' });
-  }
-}
-
-function closeImageEditor() {
-  showImageUpload.value = false;
-  imageCropSrc.value = null;
-  editingBlock.value = null;
-  editingNested.value = null;
-  imageCropModified.value = false;
-  enableCropTool.value = false;
-  cropPreviewSrc.value = null;
-  showCropPreview.value = false;
-  originalImageFile.value = null;
-  // Reset file input
-  if (imageFileInput.value) {
-    imageFileInput.value.value = '';
+    if (seq === headerEditSeq) fail(errorMessage(e));
+  } finally {
+    if (seq === headerEditSeq) headerLogoUploading.value = false;
   }
 }
 
@@ -3473,11 +3717,12 @@ function handleModalBackdropClick(event) {
 
 // Add keyboard event listener for ESC key
 // Dialogs in stacking order (topmost first) with the action that cancels each.
-// Escape cancels only the topmost one, so the logo library closes before the
-// header editor underneath it.
+// Escape cancels only the topmost one, so the image library closes before the
+// header or image editor underneath it. (The library handles Escape itself in
+// a capture listener; this entry is for anyDialogOpen and the focus handling.)
 const dialogStack = [
-  [showLogoLibrary, () => closeLogoLibrary()],
-  [showImageUpload, () => closeImageEditor()],
+  [showMediaLibrary, () => closeMediaLibrary()],
+  [showImageUpload, () => { if (!imageSaving.value) closeImageEditor(); }],
   [showHeaderEditor, () => cancelHeaderEdit()],
   [showFooterEditor, () => cancelFooterEdit()],
   [showButtonEditor, () => cancelButtonEdit()],
@@ -3692,6 +3937,10 @@ function onBlockClick(event, block) {
 const anyDialogOpen = computed(() => dialogStack.some(([open]) => open.value && !isPanelDialog(open)));
 
 function topDialogElement() {
+  if (showMediaLibrary.value) {
+    const lib = document.querySelector('[data-media-library-dialog]');
+    if (lib) return lib;
+  }
   const all = [...document.querySelectorAll('[data-builder-dialog]')].filter((d) => !panelEl.value?.contains(d));
   return all.length ? all[all.length - 1] : null;
 }
@@ -3915,6 +4164,29 @@ function matchOrParse(htmlParts) {
   return out;
 }
 
+// Header background image settings back from its style attribute
+function readHeaderBackground(root) {
+  const style = root?.getAttribute?.('style') || '';
+  const url = style.match(/background-image\s*:[^;]*url\(\s*['"]?([^'")]+)['"]?\s*\)/i);
+  if (!url) return { bgImage: '', bgOverlay: 0 };
+  const alpha = style.match(/linear-gradient\(\s*rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*([\d.]+)/i);
+  // Last background-position / background-size: with an overlay its last item is the image's
+  const last = (prop) => { const all = [...style.matchAll(new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`, 'gi'))]; return all.length ? all[all.length - 1][1].split(',').pop().trim().toLowerCase() : ''; };
+  const pos = last('background-position').match(/^(left|center|right)\s+(top|center|bottom)$/);
+  const size = last('background-size');
+  const pct = size.match(/^(\d+)%\s+auto$/);
+  const minH = style.match(/(?:^|;)\s*min-height\s*:\s*(\d+)px/i);
+  return {
+    bgImage: url[1].trim(),
+    bgOverlay: alpha ? Math.round(parseFloat(alpha[1]) * 100) : 0,
+    bgPosX: pos ? pos[1] : 'center',
+    bgPosition: pos ? pos[2] : 'center',
+    bgSize: size === 'contain' ? 'contain' : (pct ? 'custom' : 'cover'),
+    bgWidth: pct ? Number(pct[1]) : 100,
+    bgHeight: minH ? Number(minH[1]) : 0,
+  };
+}
+
 // One property from an element's style attribute, as written (colours stay hex)
 function styleOf(el, prop) {
   const m = (el?.getAttribute?.('style') || '').match(new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`, 'i'));
@@ -3933,6 +4205,11 @@ function readBlockFromHtml(block, html) {
   if (!root) return { ...block, content: html };
   try {
     const data = { ...(block.data || {}), ...readBlockData(block, root) };
+    // A new image address makes it a plain image: the library settings belonged
+    // to the old one (reopening it finds the new one in the library, if it's there)
+    if (block.type === 'image' && data.src !== (block.data || {}).src) {
+      for (const k of IMAGE_OPTION_KEYS) delete data[k];
+    }
     return { ...block, data, content: getBlockHtml(block.type, data) };
   } catch (e) {
     console.warn('Kept edited HTML as written for block', block.id, e);
@@ -3987,11 +4264,14 @@ function readBlockData(block, root) {
       const img = root.querySelector('img');
       if (!img) return common; // still a placeholder
       const link = img.closest('a');
+      // The width attribute is derived (Outlook) and not read back
+      const cssWidth = styleOf(img, 'width');
       return pick({
         ...common,
         src: img.getAttribute('src') || old.src,
         alt: img.getAttribute('alt') ?? '',
         link: link ? link.getAttribute('href') : '',
+        width: /^\d{1,3}%$/.test(cssWidth || '') ? cssWidth : undefined,
       });
     }
     case 'header': {
@@ -4007,6 +4287,7 @@ function readBlockData(block, root) {
         logo: img ? img.getAttribute('src') : '',
         logoAlt: img ? img.getAttribute('alt') || '' : old.logoAlt,
         logoUrl: logoLink ? logoLink.getAttribute('href') : (img ? '' : old.logoUrl),
+        ...readHeaderBackground(root),
       });
     }
     case 'footer': {
@@ -4220,10 +4501,18 @@ function headerPayload() {
     logoAlignment: headerLogoAlignment.value,
     logoSize: headerLogoSize.value,
     logoPadding: headerLogoPadding.value,
+    bgImage: headerBgImage.value,
+    bgPosition: headerBgPosition.value,
+    bgPosX: headerBgPosX.value,
+    bgSize: headerBgSize.value,
+    bgWidth: headerBgWidth.value,
+    bgHeight: headerBgImage.value ? headerBgHeight.value : 0,
+    bgOverlay: headerBgImage.value ? headerBgOverlay.value : 0,
   };
 }
 
 function saveHeaderChanges() {
+  newHeaderEditSession();
   updateBlockData(editingBlock.value, headerPayload());
   commitEditSession();
   showHeaderEditor.value = false;
@@ -4247,6 +4536,7 @@ function saveFooterChanges() {
 }
 
 function cancelHeaderEdit() {
+  newHeaderEditSession();
   revertEditSession();
   showHeaderEditor.value = false;
   editingBlock.value = null;
@@ -4731,9 +5021,14 @@ function insertTokenIntoEditor(token) {
 
                 <!-- Block Controls: beside the canvas from md up; inside the block's
                      top-right corner on narrow screens. Shown while the block is
-                     selected or has keyboard focus (not on hover). -->
+                     selected or has keyboard focus (not on hover). From md up the
+                     column spans the block's height and the toolbar sticks to the
+                     top of the canvas while a tall block scrolls, stopping at the
+                     block's bottom edge. -->
+                <div data-block-controls-rail class="absolute top-1 right-1 md:top-0 md:bottom-0 md:right-auto md:left-[calc(100%+8px)] z-20 pointer-events-none">
                 <div
-                  class="absolute top-1 right-1 md:top-0 md:right-auto md:left-[calc(100%+8px)] flex flex-row md:flex-col gap-1 bg-white dark:bg-gray-600 shadow-lg rounded-md p-1 opacity-0 group-focus-within:opacity-100 pointer-events-none group-focus-within:pointer-events-auto transition-opacity z-20"
+                  data-block-controls
+                  class="md:sticky md:top-2 flex flex-row md:flex-col gap-1 bg-white dark:bg-gray-600 shadow-lg rounded-md p-1 opacity-0 group-focus-within:opacity-100 pointer-events-none group-focus-within:pointer-events-auto transition-opacity"
                   :class="{ '!opacity-100 !pointer-events-auto': selectedBlockId === block.id }"
                   role="toolbar"
                   :aria-label="`${blockTypes.find(t => t.type === block.type)?.label || 'Block'} actions`"
@@ -4803,6 +5098,7 @@ function insertTokenIntoEditor(token) {
                   >
                     <font-awesome-icon :icon="['fas', 'trash']" class="w-4 h-4" />
                   </button>
+                </div>
                 </div>
                 
                 <!-- Between Drop Zone (after each block) -->
@@ -4944,96 +5240,137 @@ function insertTokenIntoEditor(token) {
 
     <!-- Block Editors -->
     <!-- Image Upload / Crop Modal -->
-    <div v-if="showImageUpload" data-builder-dialog role="dialog" aria-modal="true" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+    <div v-if="showImageUpload" data-builder-dialog role="dialog" aria-modal="true" aria-labelledby="eb-image-dialog-title" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
       <div class="dark:bg-gray-800 bg-white text-gray-700 dark:text-gray-200 rounded-lg p-6 w-[44rem] max-w-full max-h-[calc(100vh-2rem)] overflow-y-auto">
-        <h3 class="text-lg font-medium mb-4 text-gray-900 dark:text-gray-100">Image</h3>
+        <h3 id="eb-image-dialog-title" class="text-lg font-medium mb-4 text-gray-900 dark:text-gray-100">Image</h3>
         <div class="space-y-3">
-          <!-- Upload area: click or drop a file -->
+          <!-- Source: upload (click or drop), the library, or an address -->
           <label
-            class="flex flex-col items-center justify-center gap-1 w-full rounded-lg border-2 border-dashed cursor-pointer text-center transition-colors"
+            class="flex flex-col items-center justify-center gap-1 w-full rounded-lg border-2 border-dashed text-center transition-colors focus-within:ring-2 focus-within:ring-blue-500"
             :class="[
               imageCropSrc ? 'py-3' : 'py-8',
-              imageDragOver ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20' : 'border-gray-300 dark:border-gray-600 hover:border-blue-400 hover:bg-gray-50 dark:hover:bg-gray-700/50'
+              imageSaving ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer',
+              imageDragOver ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20' : 'border-gray-300 dark:border-gray-600',
+              imageDragOver || imageSaving ? '' : 'hover:border-blue-400 hover:bg-gray-50 dark:hover:bg-gray-700/50'
             ]"
-            @dragover.prevent="imageDragOver = true"
+            @dragover.prevent="imageDragOver = !imageSaving"
             @dragleave="imageDragOver = false"
             @drop.prevent="onImageDrop"
           >
             <font-awesome-icon :icon="['fas', 'upload']" class="w-5 h-5 text-gray-400" aria-hidden="true" />
-            <span class="text-sm font-medium">{{ imageCropSrc ? 'Replace image' : 'Drop an image here, or click to choose' }}</span>
-            <span v-if="!imageCropSrc" class="text-xs text-gray-500 dark:text-gray-400">JPG, PNG or GIF</span>
-            <input ref="imageFileInput" type="file" accept="image/*" class="sr-only" @change="handleImageUpload" />
+            <span class="text-sm font-medium">{{ imageUploading ? 'Uploading…' : (imageCropSrc ? 'Replace image' : 'Drop an image here, or click to choose') }}</span>
+            <span class="text-xs text-gray-600 dark:text-gray-300">{{ UPLOAD_HINT }}</span>
+            <input ref="imageFileInput" type="file" :accept="ACCEPT_ATTR" class="sr-only" :disabled="imageUploading || imageSaving" @change="handleImageUpload" />
           </label>
+          <div class="flex flex-col sm:flex-row sm:items-end gap-2">
+            <button type="button" @click="openMediaLibrary('image')" :disabled="imageSaving"
+              class="px-3 py-2 text-sm rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-100 hover:bg-gray-100 dark:hover:bg-gray-600 disabled:opacity-50">Choose from library</button>
+            <div class="sm:ml-auto sm:w-56">
+              <MediaFolderSelect id="eb-image-upload-folder" v-model="uploadFolderId" />
+            </div>
+          </div>
           <div v-if="!imageCropSrc" class="flex gap-2">
             <input v-model="imageUrlInput" type="url" aria-label="Image address" placeholder="…or paste an image address (https://…)"
               @keydown.enter.prevent="useImageUrl"
               class="flex-1 p-2 text-sm border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded" />
             <button type="button" @click="useImageUrl" class="px-3 py-2 text-sm rounded bg-gray-200 text-gray-800 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">Use address</button>
           </div>
+          <p v-if="imageResolving" role="status" class="text-sm text-gray-600 dark:text-gray-300">Looking for this image in the library…</p>
           <div v-if="imageCropSrc" class="space-y-2">
+            <!-- Why crop and the options below are off (outside the disabled controls, full contrast) -->
+            <p v-if="imageOptionsHintShown" id="eb-image-options-hint" class="text-sm text-gray-700 dark:text-gray-200">
+              Crop, size, position and darken work with images from the library. Upload the image or choose it from the library.
+            </p>
             <!-- Crop Tool Toggle -->
-            <div class="flex items-center justify-between px-3 py-2 rounded bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700">
+            <div class="flex items-center justify-between gap-2 px-3 py-2 rounded bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700">
               <div class="flex items-center gap-2">
-                <font-awesome-icon 
-                  :icon="['fas', 'crop']" 
-                  class="w-4 h-4 text-gray-500 dark:text-gray-400"
-                />
-                <span class="text-sm font-medium text-gray-700 dark:text-gray-300">
-                  Enable Crop Tool
-                </span>
+                <font-awesome-icon :icon="['fas', 'crop']" class="w-4 h-4 text-gray-500 dark:text-gray-400" aria-hidden="true" />
+                <span id="eb-image-crop-label" class="text-sm font-medium text-gray-700 dark:text-gray-300">Crop</span>
               </div>
-              <button
-                type="button"
-                @click="toggleCropTool"
-                class="relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
-                :class="enableCropTool ? 'bg-blue-600' : 'bg-gray-300 dark:bg-gray-600'"
-              >
-                <span
-                  class="inline-block h-4 w-4 transform rounded-full bg-white transition-transform"
-                  :class="enableCropTool ? 'translate-x-6' : 'translate-x-1'"
-                />
-              </button>
-            </div>
-            
-            <!-- Crop Preview -->
-            <div v-if="showCropPreview && cropPreviewSrc" class="space-y-2">
-              <div class="flex items-center justify-between px-3 py-2 rounded bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800">
-                <div class="flex items-center gap-2">
-                  <font-awesome-icon 
-                    :icon="['fas', 'eye']" 
-                    class="w-4 h-4 text-green-600 dark:text-green-400"
-                  />
-                  <span class="text-sm font-medium text-green-700 dark:text-green-300">
-                    Crop Preview
-                  </span>
-                </div>
+              <div class="flex items-center gap-3">
+                <button v-if="enableCropTool" type="button" @click="resetImageCrop"
+                  class="text-xs font-medium text-blue-700 dark:text-blue-300 hover:underline">Reset crop</button>
                 <button
                   type="button"
-                  @click="showCropPreview = false; cropPreviewSrc = null"
-                  class="text-xs text-green-600 dark:text-green-400 hover:text-green-700 dark:hover:text-green-300 font-medium"
+                  role="switch"
+                  :aria-checked="enableCropTool"
+                  aria-labelledby="eb-image-crop-label"
+                  :aria-describedby="imageOptionsHintShown ? 'eb-image-options-hint' : undefined"
+                  :disabled="!imageMediaId || imageResolving || imageSaving"
+                  @click="toggleCropTool"
+                  class="relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                  :class="enableCropTool ? 'bg-blue-600' : 'bg-gray-300 dark:bg-gray-600'"
                 >
-                  Edit Crop
+                  <span
+                    class="inline-block h-4 w-4 transform rounded-full bg-white transition-transform"
+                    :class="enableCropTool ? 'translate-x-6' : 'translate-x-1'"
+                  />
                 </button>
-              </div>
-              <div class="border border-green-200 dark:border-green-800 rounded overflow-hidden bg-gray-50 dark:bg-gray-900 p-4">
-                <img :src="cropPreviewSrc" alt="Crop preview" class="max-w-full h-auto mx-auto" style="max-height: 400px;" />
               </div>
             </div>
 
-            <!-- Cropper (hide when showing preview) -->
-            <div v-if="!showCropPreview" class="border border-gray-200 dark:border-gray-600 rounded overflow-hidden" :class="!enableCropTool ? 'opacity-50 pointer-events-none' : ''">
+            <!-- Cropper (vue-cropperjs doesn't watch :src; setImageSource calls replace()) -->
+            <div class="border border-gray-200 dark:border-gray-600 rounded overflow-hidden" :class="!enableCropTool ? 'opacity-50 pointer-events-none' : ''">
               <VueCropper
                 ref="imageCropper"
                 :src="imageCropSrc"
                 :view-mode="2"
                 :background="false"
-                :auto-crop="enableCropTool"
+                :auto-crop="false"
                 :auto-crop-area="1"
+                :check-orientation="false"
                 @ready="onCropperReady"
                 style="max-height: 420px; width: 100%;"
               />
             </div>
           </div>
+
+          <!-- Size & effects (library images only: the server makes the edited copy) -->
+          <fieldset :disabled="!imageMediaId || imageResolving" :aria-describedby="imageOptionsHintShown ? 'eb-image-options-hint' : undefined" class="space-y-3 rounded border border-gray-200 dark:border-gray-700 p-3">
+            <legend class="px-1 text-sm font-medium text-gray-900 dark:text-gray-100">Size &amp; effects</legend>
+            <!-- Only the controls are dimmed, so the legend and the hint keep full contrast -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4" :class="{ 'opacity-60': !imageMediaId || imageResolving }">
+              <div>
+                <span id="eb-image-size-label" class="block text-sm font-medium mb-1">Size</span>
+                <div role="radiogroup" aria-labelledby="eb-image-size-label" class="space-y-1">
+                  <label class="flex items-center gap-2 text-sm">
+                    <input type="radio" name="eb-image-size" value="original" v-model="imageSizeMode" class="text-blue-600 focus:ring-blue-500" />
+                    Original proportions
+                  </label>
+                  <label class="flex items-center gap-2 text-sm">
+                    <input type="radio" name="eb-image-size" value="fill" v-model="imageSizeMode" class="text-blue-600 focus:ring-blue-500" />
+                    Fill a fixed height (crops)
+                  </label>
+                </div>
+                <div v-if="imageSizeMode === 'fill'" class="mt-2">
+                  <label for="eb-image-fill-height" class="block text-xs text-gray-600 dark:text-gray-300 mb-1">Height (px)</label>
+                  <input id="eb-image-fill-height" v-model.number="imageFillHeight" type="number" min="40" max="1600" step="10"
+                    @change="imageFillHeight = clampInt(imageFillHeight, 40, 1600, 240)"
+                    class="w-28 p-1.5 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded text-sm" />
+                </div>
+              </div>
+              <div>
+                <span id="eb-image-focus-label" class="block text-sm font-medium mb-1">Position</span>
+                <div class="grid grid-cols-3 gap-1 w-24" role="group" aria-labelledby="eb-image-focus-label">
+                  <button v-for="f in FOCUS_GRID" :key="f" type="button"
+                    :aria-pressed="imageFocus === f"
+                    :aria-label="`Focus: ${FOCUS_LABELS[f]}`" :title="FOCUS_LABELS[f]"
+                    :disabled="imageSizeMode !== 'fill' || !imageMediaId || imageResolving"
+                    @click="imageFocus = f"
+                    :class="['h-7 rounded border flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed', imageFocus === f ? 'bg-blue-600 border-blue-600' : 'bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700']">
+                    <span class="w-1.5 h-1.5 rounded-full" :class="imageFocus === f ? 'bg-white' : 'bg-gray-400'"></span>
+                  </button>
+                </div>
+                <p class="mt-1 text-xs text-gray-600 dark:text-gray-300">Which part stays in view when the image is cropped to the height.</p>
+              </div>
+            </div>
+            <div :class="{ 'opacity-60': !imageMediaId || imageResolving }">
+              <label for="eb-image-darken" class="block text-sm font-medium mb-1">Darken: {{ imageDarken }}%</label>
+              <input id="eb-image-darken" v-model.number="imageDarken" type="range" min="0" max="80" step="5"
+                :aria-valuetext="`${imageDarken}%`" class="w-full accent-blue-600" />
+            </div>
+          </fieldset>
+
           <!-- Details -->
           <div>
             <label for="image-alt" class="block text-sm font-medium mb-1">Description (alt text)</label>
@@ -5055,10 +5392,16 @@ function insertTokenIntoEditor(token) {
               </div>
             </div>
             <div>
-              <span id="image-width-label" class="block text-sm font-medium mb-1">Width</span>
-              <div class="flex gap-1.5" role="group" aria-labelledby="image-width-label">
-                <button v-for="w in IMAGE_WIDTHS" :key="w" type="button" @click="imageWidthPct = w" :aria-pressed="imageWidthPct === w"
-                  :class="['px-3 py-1.5 text-sm rounded-md border transition-colors', imageWidthPct === w ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600']">{{ w }}%</button>
+              <div class="flex items-baseline justify-between gap-2 mb-1">
+                <label for="image-width" class="block text-sm font-medium">Width: {{ imageFullWidth ? 100 : imageWidthPct }}%</label>
+                <span v-if="imageDisplayWidthPx" class="text-xs text-gray-600 dark:text-gray-300 tabular-nums">≈ {{ imageDisplayWidthPx }} px</span>
+              </div>
+              <input id="image-width" v-model.number="imageWidthPct" type="range" min="10" max="100" step="1"
+                :disabled="imageFullWidth" :aria-valuetext="`${imageWidthPct}%`"
+                class="w-full accent-blue-600 disabled:opacity-50" />
+              <div class="flex gap-1.5 mt-1" role="group" aria-label="Width presets">
+                <button v-for="w in IMAGE_WIDTHS" :key="w" type="button" @click="imageWidthPct = w" :aria-pressed="imageWidthPct === w" :disabled="imageFullWidth"
+                  :class="['px-2.5 py-1 text-xs rounded-md border transition-colors disabled:opacity-50 disabled:cursor-not-allowed', imageWidthPct === w ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600']">{{ w }}%</button>
               </div>
             </div>
           </div>
@@ -5066,31 +5409,37 @@ function insertTokenIntoEditor(token) {
             <input type="checkbox" v-model="imageFullWidth" class="rounded border-gray-300 text-blue-600 focus:ring-blue-500" />
             Edge to edge (no side padding)
           </label>
+
+          <!-- Live preview (approximate; the email gets the image made on save) -->
+          <div v-if="imagePreviewStyle" aria-hidden="true" class="rounded border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 p-3">
+            <p class="text-xs font-medium text-gray-600 dark:text-gray-300 mb-2">Preview</p>
+            <div class="mx-auto w-full max-w-[320px] bg-white dark:bg-gray-800 py-2">
+              <div :style="imagePreviewStyle"></div>
+            </div>
+            <p v-if="imageMediaId && imageCrop" class="mt-2 text-xs text-gray-600 dark:text-gray-300">The crop is applied when you save.</p>
+          </div>
+
           <p v-if="imageError" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ imageError }}</p>
         </div>
         <div class="flex gap-2 mt-4 justify-end">
           <button type="button"
             @click="closeImageEditor"
-            class="px-4 py-2 rounded bg-gray-200 text-gray-800 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600"
+            :disabled="imageSaving"
+            class="px-4 py-2 rounded bg-gray-200 text-gray-800 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             Cancel
           </button>
           <button type="button"
             @click="cropAndSaveImage"
             class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-            :disabled="!imageCropSrc || imageSaving"
+            :disabled="!imageCropSrc || imageSaving || imageUploading || imageResolving"
           >
-            <font-awesome-icon v-if="imageCropModified && showCropPreview" :icon="['fas', 'check']" class="w-4 h-4" />
-            <font-awesome-icon v-else-if="imageCropModified && !showCropPreview" :icon="['fas', 'eye']" class="w-4 h-4" />
-            <font-awesome-icon v-else :icon="['fas', 'upload']" class="w-4 h-4" />
-            <span v-if="imageCropModified && showCropPreview">Save Cropped Image</span>
-            <span v-else-if="imageCropModified && !showCropPreview">Preview Crop</span>
-            <span v-else>Save Image</span>
+            <font-awesome-icon :icon="['fas', 'check']" class="w-4 h-4" aria-hidden="true" />
+            <span>{{ imageSaving ? 'Saving…' : 'Save image' }}</span>
           </button>
         </div>
       </div>
     </div>
-    
     <!-- Button Editor Modal -->
     <Teleport defer :to="panelTarget">
     <div v-if="showButtonEditor" data-builder-dialog role="dialog" :aria-modal="panelMode ? undefined : 'true'" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
@@ -5512,18 +5861,24 @@ function insertTokenIntoEditor(token) {
             <div class="space-y-3">
               <div class="flex flex-col sm:flex-row gap-2">
                 <label
-                  class="flex-1 flex items-center justify-center gap-2 py-4 rounded-lg border-2 border-dashed cursor-pointer text-sm font-medium transition-colors"
+                  class="flex-1 flex flex-col items-center justify-center gap-1 py-4 rounded-lg border-2 border-dashed cursor-pointer text-sm font-medium transition-colors focus-within:ring-2 focus-within:ring-blue-500"
                   :class="headerLogoDragOver ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20' : 'border-gray-300 dark:border-gray-600 hover:border-blue-400 hover:bg-gray-50 dark:hover:bg-gray-700/50'"
                   @dragover.prevent="headerLogoDragOver = true"
                   @dragleave="headerLogoDragOver = false"
                   @drop.prevent="onHeaderLogoDrop"
                 >
-                  <font-awesome-icon :icon="['fas', 'upload']" class="w-4 h-4 text-gray-400" aria-hidden="true" />
-                  {{ headerLogo ? 'Replace logo' : 'Upload a logo (or drop it here)' }}
-                  <input type="file" accept="image/*" class="sr-only" @change="handleHeaderLogoUpload" />
+                  <span class="flex items-center gap-2">
+                    <font-awesome-icon :icon="['fas', 'upload']" class="w-4 h-4 text-gray-400" aria-hidden="true" />
+                    {{ headerLogoUploading ? 'Uploading…' : (headerLogo ? 'Replace logo' : 'Upload a logo (or drop it here)') }}
+                  </span>
+                  <span class="text-xs font-normal text-gray-600 dark:text-gray-300">{{ LOGO_ACCEPT_HINT }}</span>
+                  <input type="file" :accept="ACCEPT_ATTR" class="sr-only" :disabled="headerLogoUploading" @change="handleHeaderLogoUpload" />
                 </label>
-                <button type="button" @click="openLogoLibrary" class="px-4 py-2 text-sm bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded-lg border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 transition-colors">Choose from library</button>
+                <button type="button" @click="openMediaLibrary('headerLogo')" class="px-4 py-2 text-sm bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded-lg border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 transition-colors">Choose from library</button>
               </div>
+              <MediaFolderSelect id="eb-logo-upload-folder" v-model="uploadFolderId" />
+              <p v-if="headerLogoError" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ headerLogoError }}</p>
+              <p v-else-if="headerLogoHint" class="text-xs text-amber-700 dark:text-amber-300">{{ headerLogoHint }}</p>
               <div class="flex items-center gap-2">
                 <input
                   v-model="headerLogo"
@@ -5569,9 +5924,86 @@ function insertTokenIntoEditor(token) {
           <!-- Style -->
           <section v-show="headerTab === 'style'" id="header-panel-style" role="tabpanel" aria-labelledby="header-tab-style">
             <h4 id="header-editor-style-heading" class="sr-only">Style</h4>
+            <div class="space-y-6">
             <div>
               <label class="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">Text Color</label>
               <ColorPicker v-model="headerTextColor" :showAlpha="false" />
+            </div>
+
+            <fieldset class="space-y-3" data-header-bg>
+              <legend class="text-sm font-medium text-gray-700 dark:text-gray-300">Background image</legend>
+              <label
+                class="flex items-center justify-center gap-2 py-4 rounded-lg border-2 border-dashed cursor-pointer text-sm font-medium transition-colors focus-within:ring-2 focus-within:ring-blue-500"
+                :class="headerBgDragOver ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20' : 'border-gray-300 dark:border-gray-600 hover:border-blue-400 hover:bg-gray-50 dark:hover:bg-gray-700/50'"
+                @dragover.prevent="headerBgDragOver = true"
+                @dragleave="headerBgDragOver = false"
+                @drop.prevent="onHeaderBgDrop"
+              >
+                <font-awesome-icon :icon="['fas', 'upload']" class="w-4 h-4 text-gray-400" aria-hidden="true" />
+                <span>{{ headerBgUploading ? 'Uploading…' : (headerBgImage ? 'Replace background image' : 'Upload a background image (or drop it here)') }}</span>
+                <input type="file" :accept="ACCEPT_ATTR" class="sr-only" :disabled="headerBgUploading" data-header-bg-file @change="handleHeaderBgUpload" />
+              </label>
+              <div class="flex flex-col sm:flex-row sm:items-end gap-2">
+                <button type="button" data-header-bg-library @click="openMediaLibrary('headerBg')" class="px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded-lg border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 transition-colors">Choose from library</button>
+                <div class="sm:ml-auto sm:w-56">
+                  <MediaFolderSelect id="eb-headerbg-upload-folder" v-model="uploadFolderId" />
+                </div>
+              </div>
+              <p class="text-xs text-gray-600 dark:text-gray-300">{{ UPLOAD_HINT }}</p>
+              <p v-if="headerBgError" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ headerBgError }}</p>
+              <div v-if="headerBgImage" class="flex items-center gap-3">
+                <img :src="headerBgImage" alt="Background image" class="w-28 h-16 object-contain rounded border border-gray-300 dark:border-gray-600 bg-gray-100 dark:bg-gray-900" />
+                <button type="button" data-header-bg-remove @click="headerBgImage = ''" class="text-sm text-red-600 hover:text-red-800 dark:text-red-400 dark:hover:text-red-300">Remove</button>
+              </div>
+              <div>
+                <label for="header-bg-url" class="block text-xs text-gray-600 dark:text-gray-300 mb-1">Image URL</label>
+                <input id="header-bg-url" v-model.trim="headerBgImage" type="url" class="w-full p-1.5 border border-gray-300 dark:border-gray-600 dark:text-gray-300 dark:bg-gray-800 rounded text-sm" placeholder="https://… (or upload above)" />
+              </div>
+              <template v-if="headerBgImage">
+                <div>
+                  <span id="header-bg-size-label" class="block text-xs text-gray-600 dark:text-gray-300 mb-1">Size</span>
+                  <div class="inline-flex rounded-md border border-gray-300 dark:border-gray-600 overflow-hidden" role="radiogroup" aria-labelledby="header-bg-size-label">
+                    <button v-for="opt in [{ v: 'cover', l: 'Fill header', t: 'Covers the whole header; edges of the image may be cut off' }, { v: 'contain', l: 'Whole image', t: 'Shows all of the image; the background colour fills any gap' }, { v: 'custom', l: 'Custom width', t: 'Set the image width yourself' }]"
+                      :key="opt.v" type="button" role="radio" :aria-checked="headerBgSize === opt.v" :title="opt.t" :data-bg-size="opt.v"
+                      @click="headerBgSize = opt.v"
+                      :class="['px-3 py-1.5 text-xs font-medium border-r last:border-r-0 border-gray-300 dark:border-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500', headerBgSize === opt.v ? 'bg-blue-600 text-white' : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700']">{{ opt.l }}</button>
+                  </div>
+                  <div v-if="headerBgSize === 'custom'" class="mt-2">
+                    <label for="header-bg-width" class="block text-xs text-gray-600 dark:text-gray-300 mb-1">Image width: {{ headerBgWidth }}% of the header</label>
+                    <input id="header-bg-width" v-model.number="headerBgWidth" type="range" min="10" max="200" step="5" class="w-full accent-blue-600" />
+                  </div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <span id="header-bg-pos-label" class="block text-xs text-gray-600 dark:text-gray-300 mb-1">Position</span>
+                    <div class="grid grid-cols-3 gap-1 w-24" role="radiogroup" aria-labelledby="header-bg-pos-label">
+                      <button v-for="cell in HEADER_BG_GRID" :key="cell.x + cell.y" type="button" role="radio"
+                        :aria-checked="headerBgPosX === cell.x && headerBgPosition === cell.y"
+                        :aria-label="`${cell.y} ${cell.x}`" :title="`${cell.y} ${cell.x}`" :data-bg-pos="`${cell.x} ${cell.y}`"
+                        @click="headerBgPosX = cell.x; headerBgPosition = cell.y"
+                        :class="['h-7 rounded border flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500', headerBgPosX === cell.x && headerBgPosition === cell.y ? 'bg-blue-600 border-blue-600' : 'bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700']">
+                        <span class="w-1.5 h-1.5 rounded-full" :class="headerBgPosX === cell.x && headerBgPosition === cell.y ? 'bg-white' : 'bg-gray-400'"></span>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="space-y-3">
+                    <div>
+                      <label for="header-bg-overlay" class="block text-xs text-gray-600 dark:text-gray-300 mb-1">Darken image: {{ headerBgOverlay }}%</label>
+                      <input id="header-bg-overlay" v-model.number="headerBgOverlay" type="range" min="0" max="80" step="5" class="w-full accent-blue-600" />
+                    </div>
+                    <div>
+                      <label for="header-bg-height" class="block text-xs text-gray-600 dark:text-gray-300 mb-1">Header height (px, 0 = fit the text)</label>
+                      <div class="flex items-center gap-2">
+                        <input id="header-bg-height" v-model.number="headerBgHeight" type="number" min="0" max="1200" step="10" class="w-24 p-1.5 border border-gray-300 dark:border-gray-600 dark:text-gray-300 dark:bg-gray-800 rounded text-sm" />
+                        <button type="button" data-bg-fit @click="fitHeaderHeightToImage" class="px-2 py-1.5 text-xs rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500" title="Make the header as tall as the image at this width">Fit to image</button>
+                      </div>
+                      <p v-if="headerBgFitError" role="alert" class="mt-1 text-xs text-red-600 dark:text-red-400">{{ headerBgFitError }}</p>
+                    </div>
+                  </div>
+                </div>
+              </template>
+              <p class="text-xs text-gray-500 dark:text-gray-400">The image sits behind the title and logo. "Whole image" and "Custom width" can leave gaps, which show the background colour. Darken it so white text stays readable. Outlook for Windows doesn't show background images, so it shows the header's background colour (Block Settings) instead; pick one that works with your text.</p>
+            </fieldset>
             </div>
           </section>
         </div>
@@ -5584,36 +6016,6 @@ function insertTokenIntoEditor(token) {
       </div>
     </div>
     </Teleport>
-
-    <!-- Logo Library Modal -->
-    <div v-if="showLogoLibrary" data-builder-dialog role="dialog" aria-modal="true" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4" @click="closeLogoLibrary">
-      <div class="bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 rounded-lg shadow-xl w-[64rem] max-w-full max-h-[90vh] overflow-y-auto" @click.stop>
-        <div class="flex items-center justify-between p-4 border-b dark:border-gray-700">
-          <h3 class="text-lg font-medium">Logo Library</h3>
-          <div class="flex items-center gap-2">
-            <input type="file" accept="image/*" @change="handleLogoLibraryUpload" class="text-sm" />
-            <button type="button" @click="fetchHeaderLogos" class="px-3 py-1.5 text-sm bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded border dark:border-gray-600">Refresh</button>
-            <button type="button" @click="closeLogoLibrary" class="px-3 py-1.5 text-sm bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded border dark:border-gray-600">Close</button>
-          </div>
-        </div>
-        <div class="p-4">
-          <div v-if="headerLogos.length === 0" class="text-sm text-gray-500 dark:text-gray-400">No logos found. Upload a logo to get started.</div>
-          <div v-else class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
-            <div v-for="logo in headerLogos" :key="logo.filename" class="border dark:border-gray-700 rounded p-2 flex flex-col">
-              <div class="aspect-[4/3] bg-gray-50 dark:bg-gray-900 border dark:border-gray-700 rounded flex items-center justify-center overflow-hidden">
-                <img :src="logo.url" :alt="logo.filename" class="object-contain max-h-40" />
-              </div>
-              <div class="mt-2 text-xs break-all">{{ logo.filename }}</div>
-              <div class="mt-2 flex gap-2 flex-wrap">
-                <button type="button" @click="selectLogoFromLibrary(logo)" class="px-2 py-1 text-xs bg-blue-600 text-white rounded hover:bg-blue-700">Select</button>
-                <button type="button" @click="renameLogoFromLibrary(logo)" class="px-2 py-1 text-xs bg-gray-100 dark:bg-gray-700 rounded border dark:border-gray-600 hover:bg-gray-200 dark:hover:bg-gray-600">Rename</button>
-                <button type="button" @click="deleteLogoFromLibrary(logo)" class="px-2 py-1 text-xs bg-red-600 text-white rounded hover:bg-red-700">Delete</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
 
     <!-- Footer Editor Modal -->
     <Teleport defer :to="panelTarget">
@@ -5742,9 +6144,12 @@ function insertTokenIntoEditor(token) {
     </div>
     </Teleport>
     </Teleport>
+
+    <!-- Image library (teleports itself to <body> while open) -->
+    <MediaLibraryModal :open="showMediaLibrary" mode="pick" @select="onMediaSelected" @close="closeMediaLibrary" />
   </div>
 
-  
+
 
 </template>
 <style>

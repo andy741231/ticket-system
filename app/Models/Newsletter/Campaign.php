@@ -10,7 +10,10 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
+use App\Services\Newsletter\MediaLibraryState;
+use App\Services\Newsletter\MediaUsageTracker;
 
 class Campaign extends Model
 {
@@ -342,19 +345,105 @@ class Campaign extends Model
      */
     protected static function booted(): void
     {
-        static::deleted(function (Campaign $campaign) {
-            // Remove the campaign-specific folder from the public storage disk
-            // Path example: images/newsletters/campaign-149
-            $folder = "images/newsletters/campaign-{$campaign->id}";
+        // Image library usage. Never lets a save or send fail.
+        static::saved(function (Campaign $campaign) {
             try {
-                if (Storage::disk('public')->exists($folder)) {
-                    Storage::disk('public')->deleteDirectory($folder);
+                $tracker = app(MediaUsageTracker::class);
+                if ($campaign->wasRecentlyCreated || $campaign->wasChanged(['content', 'html_content', 'name'])) {
+                    $tracker->syncCampaign($campaign);
+                } elseif ($campaign->wasChanged(['status', 'sent_at', 'sent_count']) && $tracker->campaignEverSent($campaign)) {
+                    $tracker->markSent($campaign);
                 }
             } catch (\Throwable $e) {
-                // Swallow errors but you can log if desired
-                // \Log::warning('Failed to delete campaign folder', ['campaign_id' => $campaign->id, 'folder' => $folder, 'error' => $e->getMessage()]);
+                Log::warning('[MediaUsage] campaign sync after save failed', ['campaign_id' => $campaign->id, 'error' => $e->getMessage()]);
             }
         });
+
+        // Deliveries bump sent_count with increment(), which fires 'updated'
+        // but not 'saved', and recurring occurrences never change status. Mark
+        // the images sent on the first delivery so they are protected from then on.
+        static::updated(function (Campaign $campaign) {
+            try {
+                if ($campaign->wasChanged('sent_count')
+                    && (int) $campaign->getOriginal('sent_count') <= 0
+                    && (int) $campaign->sent_count > 0) {
+                    app(MediaUsageTracker::class)->markSent($campaign);
+                }
+            } catch (\Throwable $e) {
+                Log::warning('[MediaUsage] mark sent after delivery failed', ['campaign_id' => $campaign->id, 'error' => $e->getMessage()]);
+            }
+        });
+
+        // Scheduled sends still exist here, so a delivered recurring campaign
+        // is recognised and its images stay protected.
+        static::deleting(function (Campaign $campaign) {
+            try {
+                app(MediaUsageTracker::class)->retainIfSent($campaign);
+            } catch (\Throwable $e) {
+                Log::warning('[MediaUsage] retain before campaign delete failed', ['campaign_id' => $campaign->id, 'error' => $e->getMessage()]);
+            }
+        });
+
+        static::deleted(function (Campaign $campaign) {
+            $tracker = app(MediaUsageTracker::class);
+            try {
+                $tracker->forget('campaign', (int) $campaign->id);
+            } catch (\Throwable $e) {
+                Log::warning('[MediaUsage] forget after campaign delete failed', ['campaign_id' => $campaign->id, 'error' => $e->getMessage()]);
+            }
+
+            static::cleanUpCampaignFolder($campaign, $tracker);
+        });
+    }
+
+    /**
+     * Delete the campaign's own upload folder (images/newsletters/campaign-{id}),
+     * except library-registered files and files other newsletters reference.
+     * Fails closed: does nothing until the library import has completed, never
+     * deletes files of a campaign that was ever sent, and stops on any error.
+     */
+    protected static function cleanUpCampaignFolder(Campaign $campaign, MediaUsageTracker $tracker): void
+    {
+        $disk = Storage::disk('public');
+        $folder = "images/newsletters/campaign-{$campaign->id}";
+
+        try {
+            if (!$disk->exists($folder)) {
+                return;
+            }
+            if (!MediaLibraryState::importCompleted()) {
+                Log::info('[MediaLibrary] campaign folder cleanup skipped: import not completed', ['campaign_id' => $campaign->id]);
+                return;
+            }
+            if ($tracker->campaignEverSent($campaign)) {
+                return;
+            }
+
+            $files = $disk->allFiles($folder);
+            $registered = $files === [] ? [] : Media::query()->wherePaths($files)->pluck('path')->all();
+            $candidates = array_values(array_diff($files, $registered));
+
+            $toDelete = [];
+            foreach ($candidates as $path) {
+                $others = array_filter(
+                    $tracker->findReferences([$path]),
+                    fn (array $ref) => !($ref['type'] === 'campaign' && (int) $ref['id'] === (int) $campaign->id)
+                );
+                if ($others === []) {
+                    $toDelete[] = $path;
+                }
+            }
+
+            foreach ($toDelete as $path) {
+                $disk->delete($path);
+            }
+
+            if ($disk->allFiles($folder) === []) {
+                $disk->deleteDirectory($folder);
+            }
+        } catch (\Throwable $e) {
+            Log::warning('[MediaLibrary] campaign folder cleanup failed', ['campaign_id' => $campaign->id, 'folder' => $folder, 'error' => $e->getMessage()]);
+        }
     }
 
     public function canBeSent(): bool

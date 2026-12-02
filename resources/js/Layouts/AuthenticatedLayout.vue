@@ -12,9 +12,9 @@ import 'vue3-toastify/dist/index.css';
 // Font Awesome
 import { library } from '@fortawesome/fontawesome-svg-core';
 import { FontAwesomeIcon } from '@fortawesome/vue-fontawesome';
-import { 
-    faHouse, 
-    faTicket, 
+import {
+    faHouse,
+    faTicket,
     faUsers,
     faUser,
     faGear,
@@ -30,14 +30,15 @@ import {
     faFileCircleExclamation,
     faFileLines,
     faList,
-    faFlag
+    faFlag,
+    faImages
 } from '@fortawesome/free-solid-svg-icons';
 
 // RBAC composable
 import { useHasAny } from '@/Extensions/useAuthz';
 
 // Add icons to the library
-library.add(faHouse, faTicket, faUsers, faUser, faGear, faRightFromBracket, faBars, faXmark, faAddressBook, faChevronDown, faNewspaper, faChartBar, faArchive, faTag, faFileCircleExclamation, faFileLines, faList, faFlag);
+library.add(faHouse, faTicket, faUsers, faUser, faGear, faRightFromBracket, faBars, faXmark, faAddressBook, faChevronDown, faNewspaper, faChartBar, faArchive, faTag, faFileCircleExclamation, faFileLines, faList, faFlag, faImages);
 
 // Permission helpers (team-aware)
 const isSuperAdmin = computed(() => usePage().props.auth?.user?.isSuperAdmin === true);
@@ -46,7 +47,7 @@ const hasAny = (permissions = []) => useHasAny(permissions).value;
 
 // Sidebar state
 // Theme state
-const darkMode = ref(localStorage.getItem('darkMode') === 'true' || 
+const darkMode = ref(localStorage.getItem('darkMode') === 'true' ||
                    (!('darkMode' in localStorage) && window.matchMedia('(prefers-color-scheme: dark)').matches));
 
 // Animation state
@@ -68,7 +69,7 @@ const toggleDarkMode = () => {
     localStorage.setItem('darkMode', darkMode.value);
     console.log('Dark mode:', darkMode.value ? 'enabled' : 'disabled');
 
-    
+
 };
 
 // ----- Global Flash Messages (Toastify) -----
@@ -109,11 +110,11 @@ watch(
 
 // Update dark mode class on HTML element based on saved preference
 const updateDarkMode = () => {
-    const isDark = localStorage.getItem('darkMode') === 'true' || 
+    const isDark = localStorage.getItem('darkMode') === 'true' ||
                   (!('darkMode' in localStorage) && window.matchMedia('(prefers-color-scheme: dark)').matches);
-    
+
     darkMode.value = isDark;
-    
+
     if (isDark) {
         document.documentElement.classList.add('dark');
     } else {
@@ -140,7 +141,7 @@ let darkModeChangeHandler = null;
 // Check screen size and handle sidebar state
 const checkScreenSize = () => {
     isMobile.value = window.innerWidth < 1024; // lg breakpoint
-    
+
     if (!isMobile.value) {
         // Always show sidebar on desktop
         isSidebarOpen.value = true;
@@ -160,7 +161,7 @@ const handleClickOutside = (event) => {
     const sidebar = document.getElementById('sidebar');
     const sidebarToggle = document.querySelector('[aria-controls="mobile-sidebar"]');
     const userMenu = document.getElementById('user-menu-button');
-    
+
     // Close sidebar if open and click is outside
     if (
         isSidebarOpen.value &&
@@ -170,7 +171,7 @@ const handleClickOutside = (event) => {
     ) {
         isSidebarOpen.value = false;
     }
-    
+
     // Close user menu if open and click is outside
     if (userMenuOpen.value && userMenu && !userMenu.contains(event.target)) {
         userMenuOpen.value = false;
@@ -197,23 +198,23 @@ const pageTitles = {
  */
 const formatPageTitle = (componentPath) => {
     if (!componentPath) return '';
-    
+
     // Convert to lowercase for case-insensitive matching
     const path = componentPath.toLowerCase();
-    
+
     // Check for special cases in the configuration
-    const specialCase = Object.entries(pageTitles).find(([key]) => 
+    const specialCase = Object.entries(pageTitles).find(([key]) =>
         path.includes(key.toLowerCase())
     );
-    
+
     if (specialCase) {
         return specialCase[1];
     }
-    
+
     // Default formatting for other pages
     const component = componentPath.split('/').pop() || '';
     if (!component) return '';
-    
+
     // Convert camelCase/PascalCase to Title Case with spaces
     return component
         // Add space before capital letters
@@ -231,7 +232,7 @@ onMounted(() => {
     updateDarkMode();
     window.addEventListener('resize', checkScreenSize);
     document.addEventListener('click', handleClickOutside);
-    
+
     // Set initial animation state
     if (darkMode.value) {
         sunOpacity.value = 0;
@@ -273,7 +274,7 @@ const navigate = (url) => {
 
 <template>
     <div :class="{ 'dark': darkMode }" class="relative flex h-screen bg-gray-100 dark:bg-gray-900 overflow-hidden font-sans">
-        
+
 
         <!-- Mobile sidebar backdrop -->
         <transition
@@ -284,7 +285,7 @@ const navigate = (url) => {
             leave-from-class="opacity-100"
             leave-to-class="opacity-0"
         >
-            <div 
+            <div
                 v-if="isSidebarOpen && isMobile"
                 class="fixed inset-0 z-20 bg-black/70 lg:hidden backdrop-blur-sm"
                 @click="toggleSidebar"
@@ -292,7 +293,7 @@ const navigate = (url) => {
         </transition>
 
         <!-- Sidebar -->
-        <aside 
+        <aside
             id="sidebar"
             class="fixed inset-y-0 left-0 z-30 flex flex-col w-64 transform overflow-y-auto bg-uh-white text-uh-black dark:bg-gray-800 dark:text-uh-white transition-transform duration-300 ease-in-out lg:translate-x-0 lg:static lg:inset-0"
             :class="{
@@ -315,8 +316,8 @@ const navigate = (url) => {
                 <!-- Navigation Links -->
                 <nav class="mt-6 px-2 overflow-hidden flex-1">
                     <div class="space-y-2">
-                        <NavLink 
-                            :href="route('dashboard')" 
+                        <NavLink
+                            :href="route('dashboard')"
                             :active="route().current('dashboard')"
                             class="group flex items-center px-3 py-2.5 rounded-md text-sm font-medium"
                             :class="[
@@ -326,8 +327,8 @@ const navigate = (url) => {
                             ]"
                             @click="navigate(route('dashboard'))"
                         >
-                            <font-awesome-icon 
-                                :icon="['fas', 'house']" 
+                            <font-awesome-icon
+                                :icon="['fas', 'house']"
                                 class="h-5 w-5 flex-shrink-0"
                                 :class="[
                                     route().current('dashboard')
@@ -353,8 +354,8 @@ const navigate = (url) => {
                             :aria-controls="'tickets-submenu'"
                             title="Toggle tickets menu"
                         >
-                            <font-awesome-icon 
-                                :icon="['fas', 'ticket']" 
+                            <font-awesome-icon
+                                :icon="['fas', 'ticket']"
                                 class="h-5 w-5 flex-shrink-0 transition-colors duration-200"
                                 :class="[
                                     route().current('tickets.*')
@@ -363,8 +364,8 @@ const navigate = (url) => {
                                 ]"
                             />
                             <span class="ml-3 font-medium flex-1 text-left">Tickets</span>
-                            <font-awesome-icon 
-                                :icon="['fas','chevron-down']" 
+                            <font-awesome-icon
+                                :icon="['fas','chevron-down']"
                                 class="h-4 w-4 transition-transform duration-200 ml-auto"
                                 :class="{ 'rotate-180': ticketsOpen }"
                             />
@@ -377,8 +378,8 @@ const navigate = (url) => {
                             id="tickets-submenu"
                             class="pl-5 space-y-1 mt-2"
                         >
-                            <NavLink 
-                                :href="route('tickets.index')" 
+                            <NavLink
+                                :href="route('tickets.index')"
                                 :active="route().current('tickets.index')"
                                 class="group flex items-center w-full px-3 py-2 rounded-md text-sm font-medium transition-all duration-200"
                                 :class="[
@@ -388,8 +389,8 @@ const navigate = (url) => {
                                 ]"
                                 @click="navigate(route('tickets.index'))"
                             >
-                                <font-awesome-icon 
-                                    :icon="['fas', 'list']" 
+                                <font-awesome-icon
+                                    :icon="['fas', 'list']"
                                     class="h-4 w-4 flex-shrink-0 transition-colors duration-200"
                                     :class="[
                                         route().current('tickets.index')
@@ -400,8 +401,8 @@ const navigate = (url) => {
                                 <span class="ml-3 font-medium">All Tickets</span>
                             </NavLink>
 
-                            <NavLink 
-                                :href="route('tickets.analytics')" 
+                            <NavLink
+                                :href="route('tickets.analytics')"
                                 :active="route().current('tickets.analytics')"
                                 class="group flex items-center w-full px-3 py-2 rounded-md text-sm font-medium transition-all duration-200"
                                 :class="[
@@ -411,8 +412,8 @@ const navigate = (url) => {
                                 ]"
                                 @click="navigate(route('tickets.analytics'))"
                             >
-                                <font-awesome-icon 
-                                    :icon="['fas', 'chart-bar']" 
+                                <font-awesome-icon
+                                    :icon="['fas', 'chart-bar']"
                                     class="h-4 w-4 flex-shrink-0 transition-colors duration-200"
                                     :class="[
                                         route().current('tickets.analytics')
@@ -423,9 +424,9 @@ const navigate = (url) => {
                                 <span class="ml-3 font-medium">Analytics</span>
                             </NavLink>
 
-                            <NavLink 
+                            <NavLink
                                 v-if="isSuperAdmin || hasAny(['tickets.ticket.manage'])"
-                                :href="route('tickets.labels.index')" 
+                                :href="route('tickets.labels.index')"
                                 :active="route().current('tickets.labels.*')"
                                 class="group flex items-center w-full px-3 py-2 rounded-md text-sm font-medium transition-all duration-200"
                                 :class="[
@@ -435,8 +436,8 @@ const navigate = (url) => {
                                 ]"
                                 @click="navigate(route('tickets.labels.index'))"
                             >
-                                <font-awesome-icon 
-                                    :icon="['fas', 'tag']" 
+                                <font-awesome-icon
+                                    :icon="['fas', 'tag']"
                                     class="h-4 w-4 flex-shrink-0 transition-colors duration-200"
                                     :class="[
                                         route().current('tickets.labels.*')
@@ -547,8 +548,8 @@ const navigate = (url) => {
                             ]"
                             @click="navigate(route('directory.index'))"
                         >
-                            <font-awesome-icon 
-                                :icon="['fas', 'address-book']" 
+                            <font-awesome-icon
+                                :icon="['fas', 'address-book']"
                                 class="h-5 w-5 flex-shrink-0 transition-colors duration-200"
                                 :class="[
                                     route().current('directory.*')
@@ -574,8 +575,8 @@ const navigate = (url) => {
                             :aria-controls="'newsletter-submenu'"
                             title="Toggle newsletter menu"
                         >
-                            <font-awesome-icon 
-                                :icon="['fas', 'newspaper']" 
+                            <font-awesome-icon
+                                :icon="['fas', 'newspaper']"
                                 class="h-5 w-5 flex-shrink-0 transition-colors duration-200"
                                 :class="[
                                     route().current('newsletter.*')
@@ -584,8 +585,8 @@ const navigate = (url) => {
                                 ]"
                             />
                             <span class="ml-3 font-medium flex-1 text-left">Newsletter</span>
-                            <font-awesome-icon 
-                                :icon="['fas','chevron-down']" 
+                            <font-awesome-icon
+                                :icon="['fas','chevron-down']"
                                 class="h-4 w-4 transition-transform duration-200 ml-auto"
                                 :class="{ 'rotate-180': newsletterOpen }"
                             />
@@ -598,8 +599,8 @@ const navigate = (url) => {
                             id="newsletter-submenu"
                             class="pl-5 space-y-1 mt-2"
                         >
-                            <NavLink 
-                                :href="route('newsletter.index')" 
+                            <NavLink
+                                :href="route('newsletter.index')"
                                 :active="route().current('newsletter.index')"
                                 class="group flex items-center w-full px-3 py-2 rounded-md text-sm font-medium transition-all duration-200"
                                 :class="[
@@ -609,8 +610,8 @@ const navigate = (url) => {
                                 ]"
                                 @click="navigate(route('newsletter.index'))"
                             >
-                                <font-awesome-icon 
-                                    :icon="['fas', 'newspaper']" 
+                                <font-awesome-icon
+                                    :icon="['fas', 'newspaper']"
                                     class="h-4 w-4 flex-shrink-0 transition-colors duration-200"
                                     :class="[
                                         route().current('newsletter.index')
@@ -621,9 +622,9 @@ const navigate = (url) => {
                                 <span class="ml-3 font-medium">Latest News</span>
                             </NavLink>
 
-                            <NavLink 
+                            <NavLink
                                 v-if="isSuperAdmin || hasAny(['newsletter.manage'])"
-                                :href="route('newsletter.dashboard')" 
+                                :href="route('newsletter.dashboard')"
                                 :active="route().current('newsletter.dashboard')"
                                 class="group flex items-center w-full px-3 py-2 rounded-md text-sm font-medium transition-all duration-200"
                                 :class="[
@@ -633,8 +634,8 @@ const navigate = (url) => {
                                 ]"
                                 @click="navigate(route('newsletter.dashboard'))"
                             >
-                                <font-awesome-icon 
-                                    :icon="['fas', 'house']" 
+                                <font-awesome-icon
+                                    :icon="['fas', 'house']"
                                     class="h-4 w-4 flex-shrink-0 transition-colors duration-200"
                                     :class="[
                                         route().current('newsletter.dashboard')
@@ -645,9 +646,9 @@ const navigate = (url) => {
                                 <span class="ml-3 font-medium">Dashboard</span>
                             </NavLink>
 
-                            <NavLink 
+                            <NavLink
                                 v-if="isSuperAdmin || hasAny(['newsletter.manage'])"
-                                :href="route('newsletter.campaigns.index')" 
+                                :href="route('newsletter.campaigns.index')"
                                 :active="route().current('newsletter.campaigns.index')"
                                 class="group flex items-center w-full px-3 py-2 rounded-md text-sm font-medium transition-all duration-200"
                                 :class="[
@@ -656,8 +657,8 @@ const navigate = (url) => {
                                         : 'text-uh-slate dark:text-gray-400 hover:bg-gray-100/60 dark:hover:bg-gray-700/60 hover:text-uh-forest dark:hover:text-gray-200'
                                 ]"
                             >
-                                <font-awesome-icon 
-                                    :icon="['fas', 'newspaper']" 
+                                <font-awesome-icon
+                                    :icon="['fas', 'newspaper']"
                                     class="h-4 w-4 flex-shrink-0 transition-colors duration-200"
                                     :class="[
                                         route().current('newsletter.campaigns.index')
@@ -668,9 +669,9 @@ const navigate = (url) => {
                                 <span class="ml-3 font-medium">Campaigns</span>
                             </NavLink>
 
-                            <NavLink 
+                            <NavLink
                                 v-if="isSuperAdmin || hasAny(['newsletter.manage'])"
-                                :href="route('newsletter.templates.index')" 
+                                :href="route('newsletter.templates.index')"
                                 :active="route().current('newsletter.templates.*')"
                                 class="group flex items-center w-full px-3 py-2 rounded-md text-sm font-medium transition-all duration-200"
                                 :class="[
@@ -680,8 +681,8 @@ const navigate = (url) => {
                                 ]"
                                 @click="navigate(route('newsletter.templates.index'))"
                             >
-                                <font-awesome-icon 
-                                    :icon="['fas', 'gear']" 
+                                <font-awesome-icon
+                                    :icon="['fas', 'gear']"
                                     class="h-4 w-4 flex-shrink-0 transition-colors duration-200"
                                     :class="[
                                         route().current('newsletter.templates.*')
@@ -692,9 +693,33 @@ const navigate = (url) => {
                                 <span class="ml-3 font-medium">Templates</span>
                             </NavLink>
 
-                            <NavLink 
+                            <NavLink
                                 v-if="isSuperAdmin || hasAny(['newsletter.manage'])"
-                                :href="route('newsletter.subscribers.index')" 
+                                :href="route('newsletter.media.page')"
+                                :active="route().current('newsletter.media.page')"
+                                class="group flex items-center w-full px-3 py-2 rounded-md text-sm font-medium transition-all duration-200"
+                                :class="[
+                                    route().current('newsletter.media.page')
+                                        ? 'bg-uh-red text-white shadow-md'
+                                        : 'text-uh-slate dark:text-gray-400 hover:bg-gray-100/60 dark:hover:bg-gray-700/60 hover:text-uh-forest'
+                                ]"
+                                @click="navigate(route('newsletter.media.page'))"
+                            >
+                                <font-awesome-icon
+                                    :icon="['fas', 'images']"
+                                    class="h-4 w-4 flex-shrink-0 transition-colors duration-200"
+                                    :class="[
+                                        route().current('newsletter.media.page')
+                                            ? 'text-white'
+                                            : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-uh-forest'
+                                    ]"
+                                />
+                                <span class="ml-3 font-medium">Image library</span>
+                            </NavLink>
+
+                            <NavLink
+                                v-if="isSuperAdmin || hasAny(['newsletter.manage'])"
+                                :href="route('newsletter.subscribers.index')"
                                 :active="route().current('newsletter.subscribers.*')"
                                 class="group flex items-center w-full px-3 py-2 rounded-md text-sm font-medium transition-all duration-200"
                                 :class="[
@@ -704,8 +729,8 @@ const navigate = (url) => {
                                 ]"
                                 @click="navigate(route('newsletter.subscribers.index'))"
                             >
-                                <font-awesome-icon 
-                                    :icon="['fas', 'users']" 
+                                <font-awesome-icon
+                                    :icon="['fas', 'users']"
                                     class="h-4 w-4 flex-shrink-0 transition-colors duration-200"
                                     :class="[
                                         route().current('newsletter.subscribers.*')
@@ -716,9 +741,9 @@ const navigate = (url) => {
                                 <span class="ml-3 font-medium">Subscribers</span>
                             </NavLink>
 
-                            <NavLink 
+                            <NavLink
                                 v-if="isSuperAdmin || hasAny(['newsletter.manage'])"
-                                :href="route('newsletter.analytics')" 
+                                :href="route('newsletter.analytics')"
                                 :active="route().current('newsletter.analytics')"
                                 class="group flex items-center w-full px-3 py-2 rounded-md text-sm font-medium transition-all duration-200"
                                 :class="[
@@ -728,8 +753,8 @@ const navigate = (url) => {
                                 ]"
                                 @click="navigate(route('newsletter.analytics'))"
                             >
-                                <font-awesome-icon 
-                                    :icon="['fas', 'chart-bar']" 
+                                <font-awesome-icon
+                                    :icon="['fas', 'chart-bar']"
                                     class="h-4 w-4 flex-shrink-0 transition-colors duration-200"
                                     :class="[
                                         route().current('newsletter.analytics')
@@ -740,9 +765,9 @@ const navigate = (url) => {
                                 <span class="ml-3 font-medium">Analytics</span>
                             </NavLink>
 
-                            <NavLink 
+                            <NavLink
                                 v-if="isSuperAdmin || hasAny(['newsletter.manage'])"
-                                :href="route('newsletter.campaigns.timecapsule')" 
+                                :href="route('newsletter.campaigns.timecapsule')"
                                 :active="route().current('newsletter.campaigns.timecapsule')"
                                 class="group flex items-center w-full px-3 py-2 rounded-md text-sm font-medium transition-all duration-200"
                                 :class="[
@@ -751,8 +776,8 @@ const navigate = (url) => {
                                         : 'text-uh-slate dark:text-gray-400 hover:bg-gray-100/60 dark:hover:bg-gray-700/60 hover:text-uh-forest dark:hover:text-gray-200'
                                 ]"
                             >
-                                <font-awesome-icon 
-                                    :icon="['fas', 'archive']" 
+                                <font-awesome-icon
+                                    :icon="['fas', 'archive']"
                                     class="h-4 w-4 flex-shrink-0 transition-colors duration-200"
                                     :class="[
                                         route().current('newsletter.campaigns.timecapsule')
@@ -780,8 +805,8 @@ const navigate = (url) => {
                                         : 'text-uh-slate dark:text-gray-400 hover:bg-gray-100/60 dark:hover:bg-gray-700/60 hover:text-uh-forest'
                                 ]"
                             >
-                                <font-awesome-icon 
-                                    :icon="['fas', 'users']" 
+                                <font-awesome-icon
+                                    :icon="['fas', 'users']"
                                     class="h-5 w-5 flex-shrink-0 transition-colors duration-200"
                                     :class="[
                                         route().current('admin.*')
@@ -790,8 +815,8 @@ const navigate = (url) => {
                                     ]"
                                 />
                                 <span class="ml-3 font-medium flex-1 text-left">User Management</span>
-                                <font-awesome-icon 
-                                    :icon="['fas','chevron-down']" 
+                                <font-awesome-icon
+                                    :icon="['fas','chevron-down']"
                                     class="h-4 w-4 transition-transform duration-200"
                                     :class="{ 'rotate-180': userMgmtOpen }"
                                 />
@@ -802,9 +827,9 @@ const navigate = (url) => {
                                 v-show="userMgmtOpen"
                                 class="pl-5 space-y-1 mt-2"
                             >
-                                <NavLink 
+                                <NavLink
                                     v-if="isSuperAdmin || hasAny(['hub.app.access'])"
-                                    :href="route('admin.users.index')" 
+                                    :href="route('admin.users.index')"
                                     :active="route().current('admin.users.*')"
                                     class="group flex items-center w-full px-3 py-2 rounded-md text-sm font-medium transition-all duration-200"
                                     :class="[
@@ -814,8 +839,8 @@ const navigate = (url) => {
                                     ]"
                                     @click="navigate(route('admin.users.index'))"
                                 >
-                                    <font-awesome-icon 
-                                        :icon="['fas', 'users']" 
+                                    <font-awesome-icon
+                                        :icon="['fas', 'users']"
                                         class="h-4 w-4 flex-shrink-0 transition-colors duration-200"
                                         :class="[
                                             route().current('admin.users.*')
@@ -826,9 +851,9 @@ const navigate = (url) => {
                                     <span class="ml-3 font-medium">All Users</span>
                                 </NavLink>
 
-                                <NavLink 
+                                <NavLink
                                     v-if="isSuperAdmin || hasAny(['hub.app.access'])"
-                                    :href="route('admin.invites.index')" 
+                                    :href="route('admin.invites.index')"
                                     :active="route().current('admin.invites.*')"
                                     class="group flex items-center w-full px-3 py-2 rounded-md text-sm font-medium transition-all duration-200"
                                     :class="[
@@ -838,8 +863,8 @@ const navigate = (url) => {
                                     ]"
                                     @click="navigate(route('admin.invites.index'))"
                                 >
-                                    <font-awesome-icon 
-                                        :icon="['fas', 'users']" 
+                                    <font-awesome-icon
+                                        :icon="['fas', 'users']"
                                         class="h-4 w-4 flex-shrink-0 transition-colors duration-200"
                                         :class="[
                                             route().current('admin.invites.*')
@@ -850,9 +875,9 @@ const navigate = (url) => {
                                     <span class="ml-3 font-medium">Invites</span>
                                 </NavLink>
 
-                                <NavLink 
+                                <NavLink
                                     v-if="isSuperAdmin || hasAny(['admin.rbac.roles.manage', 'admin.rbac.permissions.manage', 'admin.rbac.overrides.manage'])"
-                                    :href="route('admin.rbac.dashboard')" 
+                                    :href="route('admin.rbac.dashboard')"
                                     :active="route().current('admin.rbac.*')"
                                     class="group flex items-center w-full px-3 py-2 rounded-md text-sm font-medium transition-all duration-200"
                                     :class="[
@@ -862,8 +887,8 @@ const navigate = (url) => {
                                     ]"
                                     @click="navigate(route('admin.rbac.dashboard'))"
                                 >
-                                    <font-awesome-icon 
-                                        :icon="['fas', 'gear']" 
+                                    <font-awesome-icon
+                                        :icon="['fas', 'gear']"
                                         class="h-4 w-4 flex-shrink-0 transition-colors duration-200"
                                         :class="[
                                             route().current('admin.rbac.*')
@@ -874,9 +899,9 @@ const navigate = (url) => {
                                     <span class="ml-3 font-medium">RBAC Admin</span>
                                 </NavLink>
 
-                                <NavLink 
+                                <NavLink
                                     v-if="canManageSuperAdmins"
-                                    :href="route('admin.superadmin.index')" 
+                                    :href="route('admin.superadmin.index')"
                                     :active="route().current('admin.superadmin.*')"
                                     class="group flex items-center w-full px-3 py-2 rounded-md text-sm font-medium transition-all duration-200"
                                     :class="[
@@ -886,8 +911,8 @@ const navigate = (url) => {
                                     ]"
                                     @click="navigate(route('admin.superadmin.index'))"
                                 >
-                                    <font-awesome-icon 
-                                        :icon="['fas', 'user']" 
+                                    <font-awesome-icon
+                                        :icon="['fas', 'user']"
                                         class="h-4 w-4 flex-shrink-0 transition-colors duration-200"
                                         :class="[
                                             route().current('admin.superadmin.*')
@@ -911,7 +936,7 @@ const navigate = (url) => {
                 <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3">
                     <div class="flex justify-between items-center">
                         <!-- Sidebar Toggle Button -->
-                        <button 
+                        <button
                             @click="toggleSidebar"
                             class="lg:hidden p-2 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 focus:outline-none rounded-full"
                             aria-controls="mobile-sidebar"
@@ -920,7 +945,7 @@ const navigate = (url) => {
                             <span class="sr-only">Open sidebar</span>
                             <font-awesome-icon :icon="isSidebarOpen ? ['fas','xmark'] : ['fas','bars']" class="h-5 w-5" />
                         </button>
-                        
+
                         <!-- Page Title -->
                         <!-- <div class="hidden md:block flex-1 px-4">
                             <h1 class="text-lg font-semibold text-gray-900 dark:text-gray-200">
@@ -931,11 +956,11 @@ const navigate = (url) => {
                         <div></div>
                         <div class="flex items-center">
                             <div class="flex items-center space-x-2 md:space-x-3">
-                               
+
                                 <!-- Theme Toggle Button -->
-                                <button 
-                                    @click="toggleDarkMode" 
-                                    class="p-3 rounded-full text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 
+                                <button
+                                    @click="toggleDarkMode"
+                                    class="p-3 rounded-full text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200
                                            focus:outline-none shadow dark:bg-gray-900
                                            hover:bg-gray-100 dark:hover:bg-gray-700"
                                     :title="darkMode ? 'Switch to light mode' : 'Switch to dark mode'"
@@ -951,13 +976,13 @@ const navigate = (url) => {
 
                                 <!-- User Menu -->
                                 <div class="relative" @click.stop>
-                                    <button 
-                                        type="button" 
-                                        class="p-1.5 rounded-full text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 
+                                    <button
+                                        type="button"
+                                        class="p-1.5 rounded-full text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200
                                            focus:outline-none shadow dark:bg-gray-900
                                            hover:bg-gray-100 dark:hover:bg-gray-700"
                                         @click="userMenuOpen = !userMenuOpen"
-                                        id="user-menu-button" 
+                                        id="user-menu-button"
                                         :aria-expanded="userMenuOpen"
                                         aria-haspopup="true"
                                     >
@@ -979,7 +1004,7 @@ const navigate = (url) => {
                                         leave-from-class="opacity-100 scale-100"
                                         leave-to-class="opacity-0 scale-95"
                                     >
-                                        <div 
+                                        <div
                                             v-show="userMenuOpen"
                                             class="origin-top-right absolute right-0 mt-2 w-56 rounded-md shadow-lg bg-white dark:bg-gray-800 ring-1 ring-black ring-opacity-5 focus:outline-none z-50"
                                             role="menu"
@@ -992,23 +1017,23 @@ const navigate = (url) => {
                                                 <div class="block px-4 py-2 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
                                                     Account
                                                 </div>
-                                                
-                                                <a 
-                                                    :href="route('profile.edit')" 
+
+                                                <a
+                                                    :href="route('profile.edit')"
                                                     class="block px-4 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors duration-150"
                                                     role="menuitem"
                                                     tabindex="-1"
                                                 >
                                                     Profile Settings
                                                 </a>
-                                                
+
                                                 <div class="border-t border-gray-200 dark:border-gray-600 my-1"></div>
-                                                
+
                                                 <!-- Authentication -->
                                                 <form @submit.prevent="$inertia.post(route('logout'))" class="w-full" role="none">
-                                                    <button 
-                                                        type="submit" 
-                                                        class="w-full text-left block px-4 py-2 text-sm text-gray-700 dark:text-gray-300 
+                                                    <button
+                                                        type="submit"
+                                                        class="w-full text-left block px-4 py-2 text-sm text-gray-700 dark:text-gray-300
                                                                hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors duration-150"
                                                         role="menuitem"
                                                         tabindex="-1"
@@ -1041,6 +1066,6 @@ const navigate = (url) => {
                 </div>
             </main>
         </div>
-        
+
     </div>
 </template>

@@ -410,6 +410,21 @@ const loadImage = (src) => {
   });
 };
 
+// The server's own reason (for example, a logo used by a newsletter can't be
+// deleted). The generic validation message is replaced by the field message.
+const serverMessage = (error) => {
+  const d = error?.response?.data;
+  if (!d || typeof d !== 'object') return '';
+  if (d.message && d.message !== 'The provided data is invalid.') return d.message;
+  for (const bag of [d.errors, d.details]) {
+    if (bag && typeof bag === 'object') {
+      const first = Object.values(bag).flat()[0];
+      if (first) return String(first);
+    }
+  }
+  return d.message || '';
+};
+
 // Handle logo upload
 const handleLogoUpload = async (event) => {
   const file = event.target.files[0];
@@ -440,7 +455,7 @@ const handleLogoUpload = async (event) => {
     }
   } catch (error) {
     console.error('Upload failed:', error);
-    uploadError.value = error.response?.data?.message || 'Failed to upload logo';
+    uploadError.value = serverMessage(error) || 'Failed to upload logo';
   } finally {
     isUploading.value = false;
   }
@@ -464,7 +479,7 @@ const handleLogoDelete = async (logo) => {
     }
   } catch (error) {
     console.error('Delete failed:', error);
-    await alertDialog('Failed to delete logo', { variant: 'error', title: 'Delete failed' });
+    await alertDialog(serverMessage(error) || 'Failed to delete logo', { variant: 'error', title: 'Delete failed' });
   }
 };
 

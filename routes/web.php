@@ -138,7 +138,11 @@ Route::middleware(['auth', 'verified'])->prefix('newsletter')->name('newsletter.
         Route::post('/unique-subscribers', [GroupController::class, 'getUniqueSubscribersCount'])
             ->name('unique-subscribers');
     });
-    
+
+    // Image library (manage page; data comes from the /api/newsletter/media endpoints)
+    Route::get('/media', fn () => Inertia::render('Newsletter/Media/Index'))
+        ->middleware('perm:newsletter.manage')->name('media.page');
+
     // Campaigns
     Route::prefix('campaigns')->name('campaigns.')->group(function () {
         // Literal routes must come before wildcard '{campaign}' routes

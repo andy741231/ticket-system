@@ -6,9 +6,13 @@ use App\Http\Controllers\Controller;
 use App\Jobs\SendCampaign;
 use App\Jobs\ProcessRecurringCampaigns;
 use App\Services\Newsletter\RecurringCampaignScheduler;
+use App\Services\Newsletter\MediaLibraryService;
+use App\Services\Newsletter\MediaPath;
+use App\Services\Newsletter\MediaUsageTracker;
 use App\Jobs\ProcessScheduledSends;
 use App\Models\Newsletter\Campaign;
 use App\Models\Newsletter\Group;
+use App\Models\Newsletter\Media;
 use App\Models\Newsletter\Subscriber;
 use App\Models\Newsletter\Template;
 use App\Models\Team;
@@ -226,68 +230,11 @@ class CampaignController extends Controller
 
         // If a temp_key was provided, move any uploaded files from tmp to campaign folder and rewrite URLs
         if ($request->filled('temp_key')) {
-            try {
-                $tempKey = preg_replace('/[^A-Za-z0-9_-]/', '-', (string) $request->string('temp_key'));
-                $disk = \Storage::disk('public');
-                $tmpDir = "images/newsletters/tmp/{$tempKey}";
-                $destDir = "images/newsletters/campaign-{$campaign->id}";
-
-                if ($disk->exists($tmpDir)) {
-                    // Ensure destination exists
-                    if (!$disk->exists($destDir)) {
-                        $disk->makeDirectory($destDir);
-                    }
-
-                    // Move all files
-                    $files = $disk->allFiles($tmpDir);
-                    foreach ($files as $file) {
-                        $relative = ltrim(str_replace($tmpDir, '', $file), '/');
-                        $destPath = rtrim($destDir, '/') . '/' . $relative;
-                        // Ensure subdirectories exist
-                        $destSubdir = dirname($destPath);
-                        if (!$disk->exists($destSubdir)) {
-                            $disk->makeDirectory($destSubdir);
-                        }
-                        $disk->move($file, $destPath);
-                    }
-
-                    // Attempt to remove the empty tmp directory
-                    try { $disk->deleteDirectory($tmpDir); } catch (\Throwable $e) { /* ignore */ }
-
-                    // Rewrite URLs in html_content and content
-                    $oldBase = url(\Storage::url($tmpDir . '/'));
-                    $newBase = url(\Storage::url($destDir . '/'));
-
-                    $updated = [];
-                    // html_content
-                    if (!empty($campaign->html_content)) {
-                        $updated['html_content'] = str_replace($oldBase, $newBase, $campaign->html_content);
-                    }
-                    // content (array) -> stringify, replace, decode
-                    if (!empty($campaign->content)) {
-                        $json = json_encode($campaign->content);
-                        if ($json !== false) {
-                            $json = str_replace($oldBase, $newBase, $json);
-                            $decoded = json_decode($json, true);
-                            if (json_last_error() === JSON_ERROR_NONE) {
-                                $updated['content'] = $decoded;
-                            }
-                        }
-                    }
-
-                    if (!empty($updated)) {
-                        $campaign->update($updated);
-                    }
-                }
-            } catch (\Throwable $e) {
-                \Log::error('Failed to migrate temp newsletter assets', [
-                    'campaign_id' => $campaign->id,
-                    'temp_key' => $request->input('temp_key'),
-                    'error' => $e->getMessage(),
-                ]);
-            }
+            $this->moveTempUploads($campaign, (string) $request->string('temp_key'));
         }
         
+        $this->pruneUnusedImages($campaign);
+
         // Calculate total recipients using email-based logic (includes directory members even if not subscribers)
         if (method_exists($campaign, 'getRecipientEmails')) {
             $data['total_recipients'] = $campaign->getRecipientEmails()->count();
@@ -654,6 +601,7 @@ class CampaignController extends Controller
 
             // Persist campaign
             $campaign->update($data);
+            $this->pruneUnusedImages($campaign);
 
             // Dispatch after saving so the job reads the new schedule
             if ($data['send_type'] === 'recurring' && $recurringScheduleChanged) {
@@ -730,11 +678,120 @@ class CampaignController extends Controller
         }
     }
 
+    /**
+     * Rewrite moved/copied image paths (old disk path => new disk path) in a
+     * campaign's html_content and content, on any host. Returns the changed
+     * attributes only.
+     */
+    private function rewriteMovedPaths(Campaign $campaign, array $map): array
+    {
+        if ($map === []) {
+            return [];
+        }
+        $updated = [];
+        $html = $campaign->html_content;
+        if (is_string($html) && $html !== '') {
+            $new = MediaPath::rewritePaths(str_replace('\\/', '/', $html), $map);
+            if ($new !== $html) {
+                $updated['html_content'] = $new;
+            }
+        }
+        if (!empty($campaign->content)) {
+            $json = json_encode($campaign->content, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            if ($json !== false) {
+                $rewritten = MediaPath::rewritePaths($json, $map);
+                if ($rewritten !== $json) {
+                    $decoded = json_decode($rewritten, true);
+                    if (json_last_error() === JSON_ERROR_NONE) {
+                        $updated['content'] = $decoded;
+                    }
+                }
+            }
+        }
+
+        return $updated;
+    }
+
+    // Remove images in the campaign's folder that the saved content no longer
+    // uses. Never fails the save.
+    /**
+     * Move files uploaded before the campaign existed (images/newsletters/tmp/{key})
+     * into its own folder, register each image in the campaign's library folder,
+     * and rewrite their URLs in content and html_content (host-agnostic, by path).
+     * Never fails the save.
+     */
+    private function moveTempUploads(Campaign $campaign, string $tempKeyInput): void
+    {
+        try {
+            $tempKey = preg_replace('/[^A-Za-z0-9_-]/', '-', $tempKeyInput);
+            $disk = \Storage::disk('public');
+            $tmpDir = "images/newsletters/tmp/{$tempKey}";
+            $destDir = "images/newsletters/campaign-{$campaign->id}";
+
+            if (!$disk->exists($tmpDir)) {
+                return;
+            }
+            if (!$disk->exists($destDir)) {
+                $disk->makeDirectory($destDir);
+            }
+
+            // Move all files, registering each image in the campaign's library folder
+            $library = app(MediaLibraryService::class);
+            $map = [];
+            foreach ($disk->allFiles($tmpDir) as $file) {
+                $relative = ltrim(substr($file, strlen($tmpDir)), '/');
+                $destPath = $destDir . '/' . $relative;
+                $destSubdir = dirname($destPath);
+                if (!$disk->exists($destSubdir)) {
+                    $disk->makeDirectory($destSubdir);
+                }
+                $disk->move($file, $destPath);
+                $map[$file] = $destPath;
+                try {
+                    $library->registerExisting($destPath, $library->folderForCampaign($campaign->id), 'upload', auth()->id());
+                } catch (\Throwable $e) {
+                    \Log::warning('Could not register moved campaign image', ['path' => $destPath, 'error' => $e->getMessage()]);
+                }
+            }
+
+            // Attempt to remove the empty tmp directory
+            try { $disk->deleteDirectory($tmpDir); } catch (\Throwable $e) { /* ignore */ }
+
+            $updated = $this->rewriteMovedPaths($campaign, $map);
+            if (!empty($updated)) {
+                $campaign->update($updated);
+            }
+        } catch (\Throwable $e) {
+            \Log::error('Failed to migrate temp newsletter assets', [
+                'campaign_id' => $campaign->id,
+                'temp_key' => $tempKeyInput,
+                'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
+    private function pruneUnusedImages(Campaign $campaign): void
+    {
+        try {
+            (new \App\Services\Newsletter\CampaignImagePruner())->prune($campaign->fresh() ?? $campaign);
+        } catch (\Throwable $e) {
+            \Log::warning('Image cleanup after save failed', ['campaign_id' => $campaign->id, 'error' => $e->getMessage()]);
+        }
+    }
+
     public function destroy(Campaign $campaign)
     {
         // Allow permanent deletion if the campaign is in the Time Capsule, even if it's already sent
         if ($campaign->time_capsule) {
             try {
+                // Keep "sent" image usage before the scheduled sends that prove
+                // delivery are deleted, so images in delivered emails stay protected.
+                try {
+                    app(MediaUsageTracker::class)->retainIfSent($campaign);
+                } catch (\Throwable $e) {
+                    \Log::warning('Could not retain image usage before deleting campaign', ['campaign_id' => $campaign->id, 'error' => $e->getMessage()]);
+                }
+
                 // Clean up related data
                 $campaign->scheduledSends()->delete();
                 $campaign->analyticsEvents()->delete();
@@ -938,55 +995,43 @@ class CampaignController extends Controller
                     $disk->makeDirectory($destDir);
                 }
 
-                // Copy all files from source to destination
+                // Library-registered files are shared by the copy: not copied, URLs unchanged.
+                // Unregistered files are copied and registered in the copy's folder.
                 $files = $disk->allFiles($sourceDir);
+                $registered = [];
+                try {
+                    $registered = $files === [] ? [] : array_flip(Media::query()->wherePaths($files)->pluck('path')->all());
+                } catch (\Throwable $e) {
+                    // Library tables not ready: copy everything, as before the library existed
+                    \Log::warning('Could not look up library images while duplicating', ['campaign_id' => $campaign->id, 'error' => $e->getMessage()]);
+                }
+                $library = app(MediaLibraryService::class);
+                $map = [];
                 foreach ($files as $file) {
+                    if (isset($registered[$file])) {
+                        continue;
+                    }
                     $relative = ltrim(str_replace($sourceDir, '', $file), '/');
                     $destPath = rtrim($destDir, '/') . '/' . $relative;
-                    
+
                     // Ensure subdirectories exist
                     $destSubdir = dirname($destPath);
                     if (!$disk->exists($destSubdir)) {
                         $disk->makeDirectory($destSubdir);
                     }
-                    
+
                     // Copy the file
                     $disk->copy($file, $destPath);
-                }
-
-                // Rewrite URLs in html_content and content
-                $oldBaseAbsolute = url(\Storage::url($sourceDir . '/'));
-                $newBaseAbsolute = url(\Storage::url($destDir . '/'));
-                $oldBaseRelative = \Storage::url($sourceDir . '/');
-                $newBaseRelative = \Storage::url($destDir . '/');
-
-                $updated = [];
-                
-                // Update html_content
-                if (!empty($newCampaign->html_content)) {
-                    $updated['html_content'] = str_replace(
-                        [$oldBaseAbsolute, $oldBaseRelative],
-                        [$newBaseAbsolute, $newBaseRelative],
-                        $newCampaign->html_content
-                    );
-                }
-                
-                // Update content (array) -> stringify, replace, decode
-                if (!empty($newCampaign->content)) {
-                    $json = json_encode($newCampaign->content);
-                    if ($json !== false) {
-                        $json = str_replace(
-                            [$oldBaseAbsolute, $oldBaseRelative],
-                            [$newBaseAbsolute, $newBaseRelative],
-                            $json
-                        );
-                        $decoded = json_decode($json, true);
-                        if (json_last_error() === JSON_ERROR_NONE) {
-                            $updated['content'] = $decoded;
-                        }
+                    $map[$file] = $destPath;
+                    try {
+                        $library->registerExisting($destPath, $library->folderForCampaign($newCampaign->id), 'upload', auth()->id());
+                    } catch (\Throwable $e) {
+                        \Log::warning('Could not register duplicated campaign image', ['path' => $destPath, 'error' => $e->getMessage()]);
                     }
                 }
 
+                // Rewrite URLs of the copied files in html_content and content (host-agnostic)
+                $updated = $this->rewriteMovedPaths($newCampaign, $map);
                 if (!empty($updated)) {
                     $newCampaign->update($updated);
                 }

@@ -21,7 +21,17 @@ import { ref, onBeforeUnmount, watch, nextTick, onMounted } from 'vue';
 import ColorPicker from '@/Components/Newsletter/ColorPicker.vue';
 import InputLabel from '@/Components/InputLabel.vue';
 import InputError from '@/Components/InputError.vue';
-import axios from 'axios';
+import MediaLibraryModal from '@/Components/Newsletter/MediaLibrary/MediaLibraryModal.vue';
+import MediaFolderSelect from '@/Components/Newsletter/MediaLibrary/MediaFolderSelect.vue';
+import {
+  uploadMedia,
+  getLastFolderId,
+  errorMessage,
+  ALLOWED_TYPES,
+  ACCEPT_ATTR,
+  MAX_UPLOAD_BYTES,
+  UPLOAD_HINT,
+} from '@/Utils/mediaLibrary';
 import { library } from '@fortawesome/fontawesome-svg-core';
 import { FontAwesomeIcon } from '@fortawesome/vue-fontawesome';
 import { promptDialog } from '@/Utils/dialog';
@@ -312,6 +322,41 @@ const customImageWidth = ref(''); // in px
 const customImageHeight = ref(''); // in px
 const imageLockRatio = ref(true);
 
+// Image library: uploads from both dialogs go into this library folder
+// (null = the default "Uploads" folder). Ids must be unique per instance
+// because several EmailEditors can be mounted at once.
+const uid = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+const uploadFolderId = ref(getLastFolderId());
+const showMediaLibrary = ref(false);
+
+// Shared precheck for both dialogs. Returns an error message or ''.
+const checkFiles = (files) => {
+  for (const file of files) {
+    if (file.size > MAX_UPLOAD_BYTES) {
+      return `File "${file.name}" exceeds 15MB limit`;
+    }
+    if (!ALLOWED_TYPES.includes(file.type)) {
+      return 'Use a JPG, PNG, GIF or WebP image.';
+    }
+  }
+  return '';
+};
+
+// Upload one file to the library, keeping the folder select in step with
+// where the server actually put it (it falls back to the default folder).
+const uploadToLibrary = async (file) => {
+  const media = await uploadMedia(file, { folderId: uploadFolderId.value });
+  if (media && (media.folder_id ?? null) !== uploadFolderId.value) {
+    uploadFolderId.value = media.folder_id ?? null;
+  }
+  return media;
+};
+
+const onLibrarySelect = (media) => {
+  showMediaLibrary.value = false;
+  if (media?.url) insertImage(media.url); // closes the image dialog
+};
+
 const openLinkDialog = (url = '') => {
   if (!editor?.value) return;
 
@@ -408,6 +453,7 @@ const resetLinkDialog = () => {
 
 const resetImageDialog = () => {
   showImageDialog.value = false;
+  showMediaLibrary.value = false;
   imageUploadError.value = '';
   isImageUploading.value = false;
   imageUploadedUrls.value = [];
@@ -419,49 +465,31 @@ const resetImageDialog = () => {
   imageLockRatio.value = true;
 };
 
-// Upload selected files to images/newsletters via /api/image-upload
+// Upload selected images to the newsletter image library
 const handleFileSelection = async (event) => {
   const files = Array.from(event.target.files || []);
   uploadError.value = '';
   if (!files.length) return;
-  
-  // Validate file size (15MB = 15 * 1024 * 1024 bytes)
-  const maxSize = 15 * 1024 * 1024;
-  for (const file of files) {
-    if (file.size > maxSize) {
-      uploadError.value = `File "${file.name}" exceeds 15MB limit`;
-      return;
-    }
+
+  const invalid = checkFiles(files);
+  if (invalid) {
+    uploadError.value = invalid;
+    if (event?.target) event.target.value = '';
+    return;
   }
-  
+
   isUploading.value = true;
   try {
     for (const file of files) {
-      const form = new FormData();
-      // Laravel controller expects: file, name, folder, campaign_id
-      form.append('file', file);
-      const baseName = (file.name || 'file')
-        .replace(/\.[^/.]+$/, '')
-        .replace(/[^A-Za-z0-9-_]+/g, '-');
-      form.append('name', baseName);
-      form.append('folder', 'images/newsletters');
-      if (props.campaignId) {
-        form.append('campaign_id', props.campaignId);
-      } else if (props.tempKey) {
-        form.append('temp_key', props.tempKey);
-      }
-
-      const { data } = await axios.post(route('image.upload'), form, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
-      if (data?.url) {
-        uploadedUrls.value.unshift({ name: file.name, url: data.url });
+      const media = await uploadToLibrary(file);
+      if (media?.url) {
+        uploadedUrls.value.unshift({ name: file.name, url: media.url });
         // If URL field is empty, auto-populate with the first uploaded URL
-        if (!linkUrl.value) linkUrl.value = data.url;
+        if (!linkUrl.value) linkUrl.value = media.url;
       }
     }
   } catch (e) {
-    uploadError.value = e?.response?.data?.message || e.message || 'Upload failed';
+    uploadError.value = errorMessage(e);
   } finally {
     isUploading.value = false;
     // Clear the input so the same file can be re-selected if needed
@@ -482,45 +510,24 @@ const handleImageFileSelection = async (event) => {
   const files = Array.from(event.target.files || []);
   imageUploadError.value = '';
   if (!files.length) return;
-  
-  // Validate file size and type
-  const maxSize = 15 * 1024 * 1024;
-  for (const file of files) {
-    if (file.size > maxSize) {
-      imageUploadError.value = `File "${file.name}" exceeds 15MB limit`;
-      return;
-    }
-    if (!file.type.startsWith('image/')) {
-      imageUploadError.value = `File "${file.name}" is not an image`;
-      return;
-    }
+
+  const invalid = checkFiles(files);
+  if (invalid) {
+    imageUploadError.value = invalid;
+    if (event?.target) event.target.value = '';
+    return;
   }
-  
+
   isImageUploading.value = true;
   try {
     for (const file of files) {
-      const form = new FormData();
-      form.append('file', file);
-      const baseName = (file.name || 'image')
-        .replace(/\.[^/.]+$/, '')
-        .replace(/[^A-Za-z0-9-_]+/g, '-');
-      form.append('name', baseName);
-      form.append('folder', 'images/newsletters');
-      if (props.campaignId) {
-        form.append('campaign_id', props.campaignId);
-      } else if (props.tempKey) {
-        form.append('temp_key', props.tempKey);
-      }
-
-      const { data } = await axios.post(route('image.upload'), form, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
-      if (data?.url) {
-        imageUploadedUrls.value.unshift({ name: file.name, url: data.url });
+      const media = await uploadToLibrary(file);
+      if (media?.url) {
+        imageUploadedUrls.value.unshift({ name: file.name, url: media.url });
       }
     }
   } catch (e) {
-    imageUploadError.value = e?.response?.data?.message || e.message || 'Upload failed';
+    imageUploadError.value = errorMessage(e);
   } finally {
     isImageUploading.value = false;
     if (event?.target) event.target.value = '';
@@ -971,18 +978,25 @@ onMounted(() => {
           <!-- Uploader -->
           <div class="mt-4">
             <div class="flex items-center justify-between">
-              <label for="link-upload" class="block text-sm font-medium text-gray-700">Upload file(s) to campaign folder</label>
-              <span class="text-xs text-gray-500">Max 15MB, stored at images/newsletters</span>
+              <label :for="`ee-link-upload-${uid}`" class="block text-sm font-medium text-gray-700">Upload image(s) to the image library</label>
+              <span class="text-xs text-gray-500">{{ UPLOAD_HINT }}</span>
             </div>
             <input
-              id="link-upload"
+              :id="`ee-link-upload-${uid}`"
               type="file"
               multiple
+              :accept="ACCEPT_ATTR"
               class="mt-1 block w-full text-sm text-gray-700"
               @change="handleFileSelection"
             />
+            <MediaFolderSelect
+              v-model="uploadFolderId"
+              :id="`ee-link-upload-folder-${uid}`"
+              tone="light"
+              class="mt-2"
+            />
             <div v-if="isUploading" class="mt-2 text-sm text-gray-600">Uploading… please wait</div>
-            <div v-if="uploadError" class="mt-2 text-sm text-red-600">{{ uploadError }}</div>
+            <div v-if="uploadError" class="mt-2 text-sm text-red-600" role="alert">{{ uploadError }}</div>
 
             <!-- Uploaded files list -->
             <div v-if="uploadedUrls.length" class="mt-3 max-h-32 overflow-y-auto border rounded-md divide-y">
@@ -1163,21 +1177,37 @@ onMounted(() => {
 
         <!-- File Upload -->
         <div class="mb-4">
-          <label for="image-upload" class="block text-sm font-medium text-gray-700 mb-1">
-            Upload Images <span class="text-red-500">*</span>
-          </label>
+          <div class="flex items-center justify-between gap-2 mb-1">
+            <label :for="`ee-image-upload-${uid}`" class="block text-sm font-medium text-gray-700">
+              Upload Images <span class="text-red-500">*</span>
+            </label>
+            <button
+              type="button"
+              class="px-3 py-1 text-sm font-medium text-indigo-700 bg-white border border-indigo-300 rounded-md hover:bg-indigo-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
+              @click="showMediaLibrary = true"
+            >
+              Choose from library
+            </button>
+          </div>
           <input
-            id="image-upload"
+            :id="`ee-image-upload-${uid}`"
             type="file"
             multiple
-            accept="image/*"
+            :accept="ACCEPT_ATTR"
+            :aria-describedby="`ee-image-upload-hint-${uid}`"
             class="w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500"
             @change="handleImageFileSelection"
           />
-          <p class="mt-1 text-xs text-gray-500">Max 15MB per file. Supports JPG, PNG, GIF, WebP, SVG</p>
-          
+          <p :id="`ee-image-upload-hint-${uid}`" class="mt-1 text-xs text-gray-500">{{ UPLOAD_HINT }}</p>
+          <MediaFolderSelect
+            v-model="uploadFolderId"
+            :id="`ee-image-upload-folder-${uid}`"
+            tone="light"
+            class="mt-2"
+          />
+
           <div v-if="isImageUploading" class="mt-2 text-sm text-gray-600">Uploading… please wait</div>
-          <div v-if="imageUploadError" class="mt-2 text-sm text-red-600">{{ imageUploadError }}</div>
+          <div v-if="imageUploadError" class="mt-2 text-sm text-red-600" role="alert">{{ imageUploadError }}</div>
         </div>
 
         <!-- Uploaded Images List -->
@@ -1212,6 +1242,15 @@ onMounted(() => {
         </div>
       </div>
     </div>
+
+    <!-- Image library picker (teleported to body; its window capture key
+         handler takes Escape/Tab while open, so the dialogs underneath stay open) -->
+    <MediaLibraryModal
+      :open="showMediaLibrary"
+      mode="pick"
+      @select="onLibrarySelect"
+      @close="showMediaLibrary = false"
+    />
 
     <!-- Image Paste Prevention Toast -->
     <div v-if="showImagePasteToast" class="fixed top-4 right-4 z-50 max-w-sm">

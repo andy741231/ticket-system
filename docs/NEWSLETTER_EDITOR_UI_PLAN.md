@@ -105,3 +105,10 @@ Create/Edit pages. Each phase was verified in a browser on a local copy
   - Their saved HTML is kept until the block is edited, so sent and scheduled emails don't change.
   - When regenerated, empty cells are empty: old Table List HTML put "Cell N" placeholder text into the email.
 - **Settings and canvas together:** saving the settings never overwrites blocks added, or grid buttons used, on the canvas meanwhile. The shape is only reapplied when the column or row count was changed in the dialog.
+
+## Images: header background, uploads and cleanup (2026-12-02)
+
+- **Header background image** (Header › Style): upload/drop or paste a URL. Size: Fill header (cover, may crop), Whole image (contain) or Custom width (10–200% of the header). Position: 3×3 grid. Darken image (0–80%; the dark layer always covers the whole header). Header height in px (0 = fit the text) with "Fit to image", which sets the height that shows the image at its own proportions. Rendered as CSS backgrounds with the block's background colour as the fallback, which also fills any gaps; Outlook for Windows shows only the colour.
+- **Uploads** (`/api/newsletter/image-upload`, `/api/newsletter/image-delete`, legacy: the editors now use the image library API) require `newsletter.manage`. Only JPG, PNG, GIF and WebP are accepted, the extension comes from the file's contents, and an existing file is never overwritten (`name-2.jpg`, …).
+- **Cleanup on save**: the editor no longer deletes files when a block or cell item is deleted. After each campaign save, `CampaignImagePruner` deletes files in `images/newsletters/campaign-{id}` that the saved content no longer uses and that are over an hour old. Undo, duplicates and leaving without saving therefore never break an image, and replaced images don't pile up.
+- Unchanged: deleting a campaign removes its folder; duplicating copies it; new-campaign temp folders are purged after 3 days; logos and template-editor uploads (`images/newsletters/`, `…/logos`) are shared and never removed automatically.

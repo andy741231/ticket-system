@@ -69,7 +69,11 @@ php artisan mail:test-smtp              # verify SMTP connectivity (useful for c
 php artisan rbac:sync-permissions       # sync permissions/roles; supports --dry-run
 php artisan rbac:prune-overrides        # clean expired permission overrides; supports --dry-run
 php artisan campaigns:process-scheduled-sends   # manually run scheduled campaign sends
+php artisan newsletter:media-import     # register existing newsletter images in the image library, in place; supports --dry-run, --skip-root
+php artisan newsletter:media-resync     # rebuild image library usage from all campaigns/templates
 ```
+
+**Image library deploy order:** run `php artisan migrate` and then `php artisan newsletter:media-import`, once. The import is idempotent. Until it has run, automatic newsletter image cleanups delete nothing. See `docs/NEWSLETTER_MEDIA_LIBRARY.md`.
 
 ## Testing & Quality
 
