@@ -280,7 +280,7 @@ const draggedBlock = ref(null);
 const dragOverIndex = ref(null);
 // Id of an existing block being dragged by its handle to a new position
 const movingBlockId = ref(null);
-const isDraggingBlock = computed(() => !!(draggedBlock.value || movingBlockId.value));
+const isDraggingBlock = computed(() => !!(draggedBlock.value || movingBlockId.value || nestedDragging.value));
 const columnDragOverIndex = ref(null);
 const canvasColumnHover = ref({ blockId: null, colIdx: null });
 const editingBlock = ref(null);
@@ -498,7 +498,6 @@ const blockTypes = [
   { type: 'button', label: 'Button', icon: ['fas', 'square'], group: 'Content', description: 'Call-to-action link' },
   { type: 'header', label: 'Header', icon: ['fas', 'window-maximize'], group: 'Layout', description: 'Logo and newsletter title' },
   { type: 'columns', label: 'Columns', icon: ['fas', 'table-columns'], group: 'Layout', description: 'Up to 3 columns, any number of rows' },
-  { type: 'tablelist', label: 'Table List', icon: ['fas', 'list'], group: 'Layout', description: 'Rows with lines between them' },
   { type: 'divider', label: 'Divider', icon: ['fas', 'minus'], group: 'Layout', description: 'Horizontal line' },
   { type: 'spacer', label: 'Spacer', icon: ['fas', 'ruler-horizontal'], group: 'Layout', description: 'Empty vertical space' },
   { type: 'footer', label: 'Footer', icon: ['fas', 'flag'], group: 'Layout', description: 'Unsubscribe links, copyright' },
@@ -1049,7 +1048,7 @@ function onBlockHandleDragStart(event, blockId) {
 
 // Drop zones right before or after the block being moved would not move it
 function isDropZoneShown(insertIndex) {
-  if (draggedBlock.value) return true;
+  if (draggedBlock.value || nestedDragging.value) return true;
   if (!movingBlockId.value) return false;
   const from = emailBlocks.value.findIndex(b => b.id === movingBlockId.value);
   return insertIndex !== from && insertIndex !== from + 1;
@@ -1084,6 +1083,14 @@ function onDragLeave(insertIndex) {
 
 function onDrop(event, insertIndex = null) {
   event.preventDefault();
+  if (nestedDragging.value) {
+    const target = insertIndex !== null ? insertIndex : dragOverIndex.value;
+    if (target !== null && target !== undefined) moveNestedOut(nestedDragging.value, target);
+    nestedDragging.value = null;
+    nestedDragOver.value = null;
+    dragOverIndex.value = null;
+    return;
+  }
   if (movingBlockId.value) {
     const target = insertIndex !== null ? insertIndex : dragOverIndex.value;
     // Dropped somewhere other than a drop zone: leave the order alone
@@ -1142,7 +1149,11 @@ function onColumnDrop(event, colIdx) {
 }
 
 // Canvas Columns DnD handlers (for drop zones on the email canvas)
+// Only content blocks go inside a cell; Header, Footer and Columns dragged over a
+// cell fall through to the canvas drop zones instead.
+const canDropInCell = () => !!nestedDragging.value || NESTABLE_TYPES.includes(draggedBlock.value) || !!movingNestableBlock();
 function onCanvasColumnDragOver(event, blockId, colIdx) {
+  if (!canDropInCell()) return;
   event.preventDefault();
   canvasColumnHover.value = { blockId, colIdx };
 }
@@ -1158,10 +1169,17 @@ function onCanvasColumnDrop(event, blockId, colIdx) {
   event.preventDefault();
   event.stopPropagation();
   try {
-    if (!draggedBlock.value) return;
-    insertIntoColumn(blockId, colIdx, draggedBlock.value);
+    const end = normalizeCells(emailBlocks.value.find(b => b.id === blockId)?.data).at(colIdx)?.items.length ?? 0;
+    if (nestedDragging.value) moveNestedTo(nestedDragging.value, { blockId, colIdx, index: end });
+    else if (movingNestableBlock()) moveBlockIntoCell(movingBlockId.value, { blockId, colIdx, index: end });
+    else if (NESTABLE_TYPES.includes(draggedBlock.value)) insertIntoColumn(blockId, colIdx, draggedBlock.value);
+    cellPicker.value = null;
   } finally {
     draggedBlock.value = null;
+    nestedDragging.value = null;
+    nestedDragOver.value = null;
+    movingBlockId.value = null;
+    dragOverIndex.value = null;
     canvasColumnHover.value = { blockId: null, colIdx: null };
   }
 }
@@ -1231,27 +1249,116 @@ async function removeNestedItem(blockId, colIdx, itemIndex) {
   updateBlockData(blockId, { columns: cols });
 }
 
-function moveNestedItem(blockId, colIdx, fromIndex, toIndex) {
-  if (fromIndex === toIndex) return;
-  const blkIdx = emailBlocks.value.findIndex(b => b.id === blockId);
-  if (blkIdx === -1) return;
-  const blk = emailBlocks.value[blkIdx];
-  const cols = normalizeCells(blk.data);
-  const arr = cols[colIdx].items;
-  if (!arr || fromIndex < 0 || fromIndex >= arr.length || toIndex < 0 || toIndex > arr.length) return;
-  const [it] = arr.splice(fromIndex, 1);
-  // Insert before toIndex
-  arr.splice(toIndex, 0, it);
-  updateBlockData(blockId, { columns: cols });
+// ---- Moving items between cells, Columns blocks and the email itself -------
+// Items in a cell and top-level blocks have the same shape ({ id, type, data,
+// content}); only Text changes, since in a cell it has no padding of its own.
+function setCellsQuiet(blk, cols) {
+  blk.data = { ...(blk.data || {}), columns: cols };
+  blk.content = getBlockHtml(blk.type, blk.data);
+}
+function asCellItem(b) {
+  const data = { ...(b.data || {}) };
+  if (b.type === 'text') data.padding = '0';
+  return { id: b.id, type: b.type, data, content: getBlockHtml(b.type, data) };
+}
+function asTopLevelBlock(it) {
+  const data = { ...(it.data || {}) };
+  if (it.type === 'text') data.padding = createBlock('text').data.padding;
+  return { id: it.id, type: it.type, data, content: getBlockHtml(it.type, data) };
+}
+// The top-level block being dragged, when it is one that can go in a cell
+function movingNestableBlock() {
+  const b = movingBlockId.value && emailBlocks.value.find(x => x.id === movingBlockId.value);
+  return b && NESTABLE_TYPES.includes(b.type) ? b : null;
+}
+// src { blockId, colIdx, index } -> dst { blockId, colIdx, index }; dst.index
+// counts positions before the item is taken out. One undo step.
+function moveNestedTo(src, dst) {
+  const sBlk = emailBlocks.value.find(b => b.id === src.blockId);
+  const dBlk = emailBlocks.value.find(b => b.id === dst.blockId);
+  if (!sBlk || !dBlk) return;
+  const sCols = normalizeCells(sBlk.data);
+  const sItems = sCols[src.colIdx]?.items;
+  if (!sItems?.[src.index]) return;
+  let to = dst.index;
+  if (src.blockId === dst.blockId && src.colIdx === dst.colIdx) {
+    if (to > src.index) to -= 1;
+    if (to === src.index) return;
+  }
+  const [it] = sItems.splice(src.index, 1);
+  const dCols = src.blockId === dst.blockId ? sCols : normalizeCells(dBlk.data);
+  const dItems = dCols[dst.colIdx]?.items;
+  if (!dItems) { sItems.splice(src.index, 0, it); return; }
+  to = Math.max(0, Math.min(to, dItems.length));
+  dItems.splice(to, 0, it);
+  setCellsQuiet(sBlk, sCols);
+  if (dBlk !== sBlk) setCellsQuiet(dBlk, dCols);
+  lastDroppedByBlock.value[dst.blockId] = { colIdx: dst.colIdx, itemIndex: to };
+  selectedBlockId.value = dst.blockId;
+  updateContent();
+}
+// A cell item becomes a block of the email at insertIndex
+function moveNestedOut(src, insertIndex) {
+  const sBlk = emailBlocks.value.find(b => b.id === src.blockId);
+  if (!sBlk) return;
+  const sCols = normalizeCells(sBlk.data);
+  const sItems = sCols[src.colIdx]?.items;
+  if (!sItems?.[src.index]) return;
+  const [it] = sItems.splice(src.index, 1);
+  setCellsQuiet(sBlk, sCols);
+  const at = Math.max(0, Math.min(insertIndex, emailBlocks.value.length));
+  emailBlocks.value.splice(at, 0, asTopLevelBlock(it));
+  selectedBlockId.value = it.id;
+  updateContent();
+}
+// A block of the email goes into a cell
+function moveBlockIntoCell(blockId, dst) {
+  const from = emailBlocks.value.findIndex(b => b.id === blockId);
+  const dBlk = emailBlocks.value.find(b => b.id === dst.blockId);
+  if (from < 0 || !dBlk || blockId === dst.blockId) return;
+  const block = emailBlocks.value[from];
+  if (!NESTABLE_TYPES.includes(block.type)) return;
+  const dCols = normalizeCells(dBlk.data);
+  const dItems = dCols[dst.colIdx]?.items;
+  if (!dItems) return;
+  emailBlocks.value.splice(from, 1);
+  const to = Math.max(0, Math.min(dst.index, dItems.length));
+  dItems.splice(to, 0, asCellItem(block));
+  setCellsQuiet(dBlk, dCols);
+  lastDroppedByBlock.value[dst.blockId] = { colIdx: dst.colIdx, itemIndex: to };
+  selectedBlockId.value = dst.blockId;
+  updateContent();
 }
 
+// Item toolbar arrows: up/down inside the cell, prev/next to the end of the
+// neighbouring cell. Focus follows the item so the arrows can be pressed again.
+function moveNestedByStep(blockId, colIdx, index, dir) {
+  const blk = emailBlocks.value.find(b => b.id === blockId);
+  if (!blk) return;
+  const cells = normalizeCells(blk.data);
+  const id = cells[colIdx]?.items[index]?.id;
+  let dst;
+  if (dir === 'up') dst = { blockId, colIdx, index: index - 1 };
+  else if (dir === 'down') dst = { blockId, colIdx, index: index + 2 };
+  else {
+    const c = colIdx + (dir === 'prev' ? -1 : 1);
+    if (c < 0 || c >= cells.length) return;
+    dst = { blockId, colIdx: c, index: cells[c].items.length };
+  }
+  moveNestedTo({ blockId, colIdx, index }, dst);
+  nextTick(() => document.querySelector(`[data-nested-id="${id}"] [data-nested-move="${dir}"]`)?.focus()
+    || document.querySelector(`[data-nested-id="${id}"] [data-nested-move]`)?.focus());
+}
 // Nested drag handlers
 function onNestedDragStart(event, blockId, colIdx, index) {
+  event.stopPropagation();
   nestedDragging.value = { blockId, colIdx, index };
   event.dataTransfer.effectAllowed = 'move';
+  event.dataTransfer.setData('text/plain', 'nested'); // Firefox needs data to start a drag
 }
 
 function onNestedDragOver(event, blockId, colIdx, index) {
+  if (!canDropInCell()) return;
   event.preventDefault();
   event.stopPropagation();
   nestedDragOver.value = { blockId, colIdx, index };
@@ -1260,18 +1367,26 @@ function onNestedDragOver(event, blockId, colIdx, index) {
 function onNestedDrop(event, blockId, colIdx, index) {
   event.preventDefault();
   event.stopPropagation();
-  // Reorder existing item
+  // Move an existing item here (same cell, another cell or another Columns block)
   if (nestedDragging.value) {
-    const d = nestedDragging.value;
-    if (d.blockId === blockId && d.colIdx === colIdx) {
-      moveNestedItem(blockId, colIdx, d.index, index);
-    }
+    moveNestedTo(nestedDragging.value, { blockId, colIdx, index });
     nestedDragging.value = null;
     nestedDragOver.value = null;
+    dragOverIndex.value = null;
+    canvasColumnHover.value = { blockId: null, colIdx: null };
+    return;
+  }
+  // Move a block of the email into the cell
+  if (movingNestableBlock()) {
+    moveBlockIntoCell(movingBlockId.value, { blockId, colIdx, index });
+    movingBlockId.value = null;
+    nestedDragOver.value = null;
+    dragOverIndex.value = null;
+    canvasColumnHover.value = { blockId: null, colIdx: null };
     return;
   }
   // Insert a new block at this position
-  if (draggedBlock.value) {
+  if (NESTABLE_TYPES.includes(draggedBlock.value)) {
     const newBlock = createBlock(draggedBlock.value);
     const blkIdx = emailBlocks.value.findIndex(b => b.id === blockId);
     if (blkIdx !== -1) {
@@ -1291,6 +1406,8 @@ function onNestedDrop(event, blockId, colIdx, index) {
 function onNestedDragEnd() {
   nestedDragging.value = null;
   nestedDragOver.value = null;
+  dragOverIndex.value = null;
+  canvasColumnHover.value = { blockId: null, colIdx: null };
 }
 
 // Open nested item editor
@@ -1471,7 +1588,7 @@ async function removeGridRow(blockId) {
   showNotice('Row removed.', 'Undo', undo);
 }
 
-// Add a block to a column (used by drag-and-drop and the "Add block" menu)
+// Add a block to a column (used by drag-and-drop and the cell dropzone picker)
 function insertIntoColumn(blockId, colIdx, type) {
   const blk = emailBlocks.value.find(b => b.id === blockId);
   if (!blk || !type) return -1;
@@ -1489,9 +1606,22 @@ function insertIntoColumn(blockId, colIdx, type) {
   return itemIndex;
 }
 
-function addToColumnFromMenu(event, blockId, colIdx) {
-  const type = event.target.value;
-  event.target.value = '';
+// Each cell's dropzone: drop a block from the block list on it, or click it to
+// pick a block from tiles shown in its place (keyboard, touch, drawer layout).
+const cellPicker = ref(null); // { blockId, cellIdx }
+const isCellPickerOpen = (blockId, cellIdx) => cellPicker.value?.blockId === blockId && cellPicker.value?.cellIdx === cellIdx;
+function openCellPicker(blockId, cellIdx) {
+  cellPicker.value = { blockId, cellIdx };
+  nextTick(() => document.querySelector(`[data-cell-picker="${blockId}-${cellIdx}"] button`)?.focus());
+}
+function closeCellPicker({ restoreFocus = false } = {}) {
+  const cur = cellPicker.value;
+  if (!cur) return;
+  cellPicker.value = null;
+  if (restoreFocus) nextTick(() => document.querySelector(`[data-cell-dropzone="${cur.blockId}-${cur.cellIdx}"]`)?.focus());
+}
+function addToCellFromPicker(blockId, colIdx, type) {
+  cellPicker.value = null;
   const itemIndex = insertIntoColumn(blockId, colIdx, type);
   // Content blocks open their editor straight away
   if (itemIndex > -1 && ['heading', 'text', 'image', 'button'].includes(type)) {
@@ -2026,19 +2156,8 @@ function createBlock(type) {
       rowLines: false,
       align: 'center',
       valign: 'top',
-      // Empty cells: content is added with each cell's "Add block" menu
+      // Empty cells: content is dropped or picked in each cell's dropzone
       columns: [{ items: [] }, { items: [] }]
-    },
-    // "Table List" in the block list: the same Columns block, preset as rows with lines
-    tablelist: {
-      ...TABLE_LIST_LOOK,
-      cols: 2,
-      rowCount: 3,
-      gap: '20px',
-      padding: '10px 35px',
-      fullWidth: false,
-      ratio: '50-50',
-      columns: Array.from({ length: 6 }, () => ({ items: [] })),
     },
     divider: { style: 'solid', color: '#e5e7eb', margin: '20px 0' },
     footer: {
@@ -2055,7 +2174,7 @@ function createBlock(type) {
     spacer: { height: '20px' }
   };
   
-  const realType = type === 'tablelist' ? 'columns' : type;
+  const realType = type;
   return {
     id,
     type: realType,
@@ -3593,6 +3712,9 @@ function handleKeydown(event) {
     } else if (top) {
       event.preventDefault();
       top[1]();
+    } else if (cellPicker.value) {
+      event.preventDefault();
+      closeCellPicker({ restoreFocus: true });
     } else if (paletteDrawerOpen.value) {
       event.preventDefault();
       closePaletteDrawer();
@@ -4172,6 +4294,7 @@ function clearSelection() {
 function onDocumentPointerDown(event) {
   const t = event.target;
   if (!(t instanceof Element)) return;
+  if (cellPicker.value && !t.closest('[data-cell-picker], [data-cell-dropzone]')) cellPicker.value = null;
   if (paletteDrawerOpen.value && !t.closest('[data-builder-sidebar], [data-palette-toggle], [data-builder-dialog], [data-app-dialog]')) {
     closePaletteDrawer({ restoreFocus: false });
   }
@@ -4441,6 +4564,7 @@ function insertTokenIntoEditor(token) {
                 :class="dragOverIndex === 0 ? 'h-3 bg-blue-400/60 opacity-100' : 'h-2 bg-blue-200 opacity-60'"
                 @dragenter="onDragEnter(0)"
                 @dragleave="onDragLeave(0)"
+                data-drop-index="0"
                 @dragover="onDragOver($event, 0)"
                 @drop="onDropAt($event, 0)"
               ></div>
@@ -4467,7 +4591,7 @@ function insertTokenIntoEditor(token) {
                   @click.capture="handleCanvasClick($event, block)"
                   @dblclick="editBlock(block.id)"
                 ></div>
-                <!-- Interactive Columns block (also the "Table List" preset): cells in a grid -->
+                <!-- Interactive Columns block: cells in a grid -->
                 <div
                   v-else-if="block.type === 'columns'"
                   class="cursor-pointer"
@@ -4504,17 +4628,19 @@ function insertTokenIntoEditor(token) {
                       >
                         <!-- Top insertion drop zone -->
                         <div
-                          v-if="draggedBlock || nestedDragging"
+                          v-if="(draggedBlock && NESTABLE_TYPES.includes(draggedBlock)) || nestedDragging || movingNestableBlock()"
                           class="h-2 my-1 rounded transition-all"
                           :class="nestedDragOver?.blockId === block.id && nestedDragOver?.colIdx === cellIdx && nestedDragOver?.index === 0 ? 'bg-blue-400' : 'bg-transparent'"
+                          data-nested-zone="0"
                           @dragover="onNestedDragOver($event, block.id, cellIdx, 0)"
                           @drop="onNestedDrop($event, block.id, cellIdx, 0)"
                         ></div>
 
                         <!-- Nested items with controls -->
-                        <div v-for="(it, idx) in cell.items" :key="it.id" class="group/item relative">
-                          <div class="max-w-full"
+                        <div v-for="(it, idx) in cell.items" :key="it.id" :data-nested-id="it.id" class="group/item relative">
+                          <div class="max-w-full cursor-grab active:cursor-grabbing"
                                :class="(block.data?.align || 'center') === 'center' ? 'inline-block text-left' : ''"
+                               title="Drag to move: within the cell, to another cell, or out into the email"
                                draggable="true"
                                @dragstart="onNestedDragStart($event, block.id, cellIdx, idx)"
                                @dragend="onNestedDragEnd"
@@ -4523,29 +4649,55 @@ function insertTokenIntoEditor(token) {
                             <div v-html="renderDateTokens(it.content)"></div>
                           </div>
                           <div class="absolute top-1 right-1 z-10 flex gap-1 bg-white/90 dark:bg-gray-800/90 shadow rounded px-1 py-0.5 opacity-0 group-hover/item:opacity-100 group-focus-within/item:opacity-100 pointer-events-none group-hover/item:pointer-events-auto group-focus-within/item:pointer-events-auto">
-                            <button type="button" @click.stop="openNestedEditor(block.id, cellIdx, idx)" class="px-1 py-0.5 text-[11px] text-blue-600 hover:bg-blue-50 rounded">Edit</button>
-                            <button type="button" @click.stop="removeNestedItem(block.id, cellIdx, idx)" class="px-1 py-0.5 text-[11px] text-red-600 hover:bg-red-50 rounded">Delete</button>
+                            <button v-if="idx > 0" type="button" data-nested-move="up" @click.stop="moveNestedByStep(block.id, cellIdx, idx, 'up')" title="Move up" aria-label="Move up in this cell" class="px-1 py-0.5 text-[11px] text-gray-600 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"><font-awesome-icon :icon="['fas', 'arrow-up']" class="w-3 h-3" /></button>
+                            <button v-if="idx < cell.items.length - 1" type="button" data-nested-move="down" @click.stop="moveNestedByStep(block.id, cellIdx, idx, 'down')" title="Move down" aria-label="Move down in this cell" class="px-1 py-0.5 text-[11px] text-gray-600 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"><font-awesome-icon :icon="['fas', 'arrow-down']" class="w-3 h-3" /></button>
+                            <button v-if="cellIdx > 0" type="button" data-nested-move="prev" @click.stop="moveNestedByStep(block.id, cellIdx, idx, 'prev')" title="Move to previous cell" aria-label="Move to previous cell" class="px-1 py-0.5 text-[11px] text-gray-600 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"><font-awesome-icon :icon="['fas', 'arrow-left']" class="w-3 h-3" /></button>
+                            <button v-if="cellIdx < normalizeCells(block.data).length - 1" type="button" data-nested-move="next" @click.stop="moveNestedByStep(block.id, cellIdx, idx, 'next')" title="Move to next cell" aria-label="Move to next cell" class="px-1 py-0.5 text-[11px] text-gray-600 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"><font-awesome-icon :icon="['fas', 'arrow-right']" class="w-3 h-3" /></button>
+                            <button type="button" @click.stop="openNestedEditor(block.id, cellIdx, idx)" class="px-1 py-0.5 text-[11px] text-blue-600 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-gray-700 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">Edit</button>
+                            <button type="button" @click.stop="removeNestedItem(block.id, cellIdx, idx)" class="px-1 py-0.5 text-[11px] text-red-600 dark:text-red-300 hover:bg-red-50 dark:hover:bg-gray-700 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">Delete</button>
                           </div>
                           <div
-                            v-if="draggedBlock || nestedDragging"
+                            v-if="(draggedBlock && NESTABLE_TYPES.includes(draggedBlock)) || nestedDragging || movingNestableBlock()"
                             class="h-2 my-1 rounded transition-all"
                             :class="nestedDragOver?.blockId === block.id && nestedDragOver?.colIdx === cellIdx && nestedDragOver?.index === (idx + 1) ? 'bg-blue-400' : 'bg-transparent'"
+                            :data-nested-zone="idx + 1"
                             @dragover="onNestedDragOver($event, block.id, cellIdx, idx + 1)"
                             @drop="onNestedDrop($event, block.id, cellIdx, idx + 1)"
                           ></div>
                         </div>
 
-                        <div v-if="!cell.items.length" class="pt-2 text-xs text-gray-400">Empty cell</div>
-                        <select
-                          class="m-2 text-xs rounded border-gray-300 text-gray-600 bg-white py-1 pl-2 pr-7 focus:border-blue-500 focus:ring-blue-500"
-                          :class="(block.data?.align || 'center') === 'left' ? 'ml-0' : ''"
+                        <!-- Dropzone: drop a block here, or click to pick one -->
+                        <div v-if="isCellPickerOpen(block.id, cellIdx)"
+                          :data-cell-picker="`${block.id}-${cellIdx}`"
+                          role="group"
                           :aria-label="`Add a block to row ${Math.floor(cellIdx / gridShape(block.data).cols) + 1}, column ${cellIdx % gridShape(block.data).cols + 1}`"
-                          @click.stop
-                          @change="addToColumnFromMenu($event, block.id, cellIdx)"
-                        >
-                          <option value="">+ Add block</option>
-                          <option v-for="t in NESTABLE_TYPES" :key="t" :value="t">{{ blockTypes.find(b => b.type === t)?.label }}</option>
-                        </select>
+                          class="my-1 p-1.5 rounded-md border-2 border-dashed border-blue-400 bg-blue-50 grid grid-cols-3 gap-1 text-left"
+                          @click.stop @dblclick.stop>
+                          <button v-for="t in NESTABLE_TYPES" :key="t" type="button" :data-cell-add="t"
+                            @click.stop="addToCellFromPicker(block.id, cellIdx, t)"
+                            class="flex flex-col items-center gap-1 px-1 py-1.5 rounded bg-white text-[11px] text-gray-700 hover:bg-blue-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+                            <font-awesome-icon :icon="blockTypes.find(b => b.type === t)?.icon" class="w-3.5 h-3.5 text-uh-red" aria-hidden="true" />
+                            {{ blockTypes.find(b => b.type === t)?.label }}
+                          </button>
+                        </div>
+                        <button v-else type="button"
+                          :data-cell-dropzone="`${block.id}-${cellIdx}`"
+                          :aria-label="`Add a block to row ${Math.floor(cellIdx / gridShape(block.data).cols) + 1}, column ${cellIdx % gridShape(block.data).cols + 1}`"
+                          :title="'Drop a block here, or click to choose one'"
+                          @click.stop="openCellPicker(block.id, cellIdx)"
+                          @dblclick.stop
+                          class="w-full my-1 flex items-center justify-center gap-1.5 rounded-md border-2 border-dashed text-xs transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                          :class="[
+                            cell.items.length ? 'py-1' : 'py-4',
+                            canvasColumnHover?.blockId === block.id && canvasColumnHover?.colIdx === cellIdx
+                              ? 'border-blue-500 bg-blue-50 text-blue-700'
+                              : (draggedBlock && NESTABLE_TYPES.includes(draggedBlock)) || nestedDragging || movingNestableBlock()
+                                ? 'border-blue-300 bg-blue-50/50 text-blue-600'
+                                : 'border-gray-300 text-gray-500 hover:border-blue-400 hover:bg-blue-50/50 hover:text-blue-700'
+                          ]">
+                          <font-awesome-icon :icon="['fas', 'plus']" class="w-3 h-3" aria-hidden="true" />
+                          <span>{{ cell.items.length ? 'Add block' : 'Drop a block here' }}</span>
+                        </button>
                       </div>
                     </div>
                     <!-- Grid shape controls: shown for the selected block -->
@@ -4660,6 +4812,7 @@ function insertTokenIntoEditor(token) {
                   :class="dragOverIndex === (index + 1) ? 'h-3 bg-blue-400/60 opacity-100' : 'h-2 bg-blue-200 opacity-60'"
                   @dragenter="onDragEnter(index + 1)"
                   @dragleave="onDragLeave(index + 1)"
+                  :data-drop-index="index + 1"
                   @dragover="onDragOver($event, index + 1)"
                   @drop="onDropAt($event, index + 1)"
                 ></div>
@@ -5261,7 +5414,7 @@ function insertTokenIntoEditor(token) {
           </div>
           <label class="flex items-center gap-2 text-sm">
             <input v-model="gridRowLines" type="checkbox" data-setting="row-lines" class="rounded border-gray-300 text-blue-600 focus:ring-blue-500" />
-            Lines between rows (Table List look)
+            Lines between rows
           </label>
           <label class="flex items-center gap-2 text-sm" :class="{ 'opacity-50': columnCount === 1 }">
             <input v-model="columnStack" type="checkbox" :disabled="columnCount === 1" class="rounded border-gray-300 text-blue-600 focus:ring-blue-500" />
@@ -5271,7 +5424,7 @@ function insertTokenIntoEditor(token) {
             <label for="columns-gap" class="block text-sm font-medium mb-1">Space between cells</label>
             <input id="columns-gap" type="text" v-model="columnGap" placeholder="20px" class="w-32 p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded" />
           </div>
-          <p class="text-xs text-gray-500 dark:text-gray-400">Add content with the "+ Add block" menu in each cell, or drag blocks from the block list into a cell. Columns and rows can also be added or removed under the grid.</p>
+          <p class="text-xs text-gray-500 dark:text-gray-400">Drag blocks from the block list into a cell, or click a cell's dropzone to choose one. Columns and rows can also be added or removed under the grid.</p>
         </div>
         <div class="flex gap-2 mt-5 justify-end">
           <button type="button" @click="cancelColumnEdit" class="px-4 py-2 rounded bg-gray-200 text-gray-800 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">Cancel</button>

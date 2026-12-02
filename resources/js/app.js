@@ -57,6 +57,7 @@ import {
     faSquare,
     faCircle,
     faArrowRight,
+    faArrowLeft,
     faPencilAlt,
     faFont,
     faSearchMinus,
@@ -99,7 +100,7 @@ library.add(
     faArrowDown, faArrowsAltV, faArrowUp, faThumbsUp, faThumbsDown, faCopy, faCheck, faEdit,
     faComments, faPaperclip, faFile, faThumbtack, faTrash, faFaceSmile, faReply,
     // Annotation icons
-    faMousePointer, faMapPin, faSquare, faCircle, faArrowRight, faPencilAlt, faFont,
+    faMousePointer, faMapPin, faSquare, faCircle, faArrowRight, faArrowLeft, faPencilAlt, faFont,
     faSearchMinus, faSearchPlus, faExpandArrowsAlt, faUndo, faRedo, faKeyboard,
     faExclamationTriangle, faCommentDots, faStickyNote, faHandPaper, faDrawPolygon,
     faICursor, faCompressArrowsAlt, faLink, faPaperPlane, faSpinner,
