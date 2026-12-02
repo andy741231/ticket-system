@@ -19,6 +19,7 @@ import InputLabel from '@/Components/InputLabel.vue';
 import InputError from '@/Components/InputError.vue';
 import { library } from '@fortawesome/fontawesome-svg-core';
 import { FontAwesomeIcon } from '@fortawesome/vue-fontawesome';
+import { promptDialog } from '@/Utils/dialog';
 import { 
     faBold, 
     faItalic, 
@@ -301,9 +302,9 @@ const setLink = () => {
     openLinkDialog(previousUrl);
 };
 
-const addImage = () => {
+const addImage = async () => {
     if (!editor) return;
-    const url = window.prompt('Enter the URL of the image:');
+    const url = await promptDialog('Enter the URL of the image:', { title: 'Insert image', inputType: 'url' });
     if (url) {
         editor.chain().focus().setImage({ src: url }).run();
     }

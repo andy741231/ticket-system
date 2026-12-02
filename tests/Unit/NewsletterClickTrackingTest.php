@@ -4,9 +4,7 @@ namespace Tests\Unit;
 
 use App\Http\Controllers\Newsletter\CampaignController;
 use App\Http\Controllers\Newsletter\PublicController;
-use App\Mail\NewsletterMail;
 use App\Models\Newsletter\Campaign;
-use App\Models\Newsletter\Subscriber;
 use Illuminate\Config\Repository;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Debug\ExceptionHandler;
@@ -529,14 +527,14 @@ class NewsletterClickTrackingTest extends TestCase
     }
 
     // ------------------------------------------------------------------
-    // stripTrackingLinks (private, duplicated in NewsletterMail +
-    // CampaignController): must unwrap both the new ?u= format and the
-    // legacy path format, and neutralize unparseable tracking links.
+    // CampaignController::stripTrackingLinks (private): must unwrap both the
+    // new ?u= format and the legacy path format, and neutralize unparseable
+    // tracking links. Restored URLs are written back HTML-escaped.
     // ------------------------------------------------------------------
 
     private function stripVia(object $obj, string $html): string
     {
-        // stripTrackingLinks is private in both classes. Since PHP 8.1 all
+        // stripTrackingLinks is private. Since PHP 8.1 all
         // methods are invocable via reflection (setAccessible() is a no-op
         // there and deprecated in 8.5), so invoke directly.
         $method = new ReflectionMethod($obj, 'stripTrackingLinks');
@@ -554,21 +552,36 @@ class NewsletterClickTrackingTest extends TestCase
         $badSchemeHref = $base . '?u=' . rawurlencode(base64_encode('ftp://not-http')) . '&t=x';
         $garbageHref = $base . '?u=' . rawurlencode('!!!not-base64') . '&t=x';
 
+        // The destination as it must appear inside an href attribute
+        $destAttr = htmlspecialchars($dest, ENT_QUOTES, 'UTF-8');
+
         $subjects = [
-            'NewsletterMail' => new NewsletterMail(new Campaign(), new Subscriber()),
             'CampaignController' => new CampaignController(),
         ];
 
         foreach ($subjects as $label => $subject) {
             // New query format restores the original destination.
             $this->assertSame(
-                '<a href="' . $dest . '">x</a>',
+                '<a href="' . $destAttr . '">x</a>',
                 $this->stripVia($subject, '<a href="' . $queryHref . '">x</a>'),
                 "{$label}: ?u= format not restored"
             );
+            // Same link as the mailer writes it: `&amp;t=` in the attribute.
+            $this->assertSame(
+                '<a href="' . $destAttr . '">x</a>',
+                $this->stripVia($subject, '<a href="' . htmlspecialchars($queryHref, ENT_QUOTES, 'UTF-8') . '">x</a>'),
+                "{$label}: entity-encoded ?u= link not restored"
+            );
+            // Payload signed before the decode fix carries `&amp;` itself.
+            $oldPayloadHref = $base . '?u=' . rawurlencode(base64_encode($destAttr)) . '&t=x';
+            $this->assertSame(
+                '<a href="' . $destAttr . '">x</a>',
+                $this->stripVia($subject, '<a href="' . $oldPayloadHref . '">x</a>'),
+                "{$label}: legacy entity-encoded payload not restored"
+            );
             // Legacy path format still restores.
             $this->assertSame(
-                '<a href="' . $dest . '">x</a>',
+                '<a href="' . $destAttr . '">x</a>',
                 $this->stripVia($subject, '<a href="' . $legacyHref . '">x</a>'),
                 "{$label}: legacy path format not restored"
             );

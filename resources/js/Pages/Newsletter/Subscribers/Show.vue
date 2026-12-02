@@ -1,4 +1,5 @@
 <script setup>
+import { confirmDialog } from '@/Utils/dialog';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { computed } from 'vue';
@@ -40,8 +41,8 @@ function updateSubscriber() {
   editForm.put(route('newsletter.subscribers.update', props.subscriber.id));
 }
 
-function deleteSubscriber() {
-  if (confirm(`Delete ${props.subscriber.email}? This cannot be undone.`)) {
+async function deleteSubscriber() {
+  if (await confirmDialog(`Delete ${props.subscriber.email}? This cannot be undone.`, { danger: true, title: 'Delete subscriber', confirmText: 'Delete' })) {
     router.delete(route('newsletter.subscribers.destroy', props.subscriber.id));
   }
 }
@@ -77,37 +78,39 @@ const metrics = computed(() => ({
   <Head :title="displayName(subscriber)" />
   <AuthenticatedLayout>
     <template #header>
-      <div class="flex items-center justify-between">
-        <div class="flex items-center gap-4">
-          <Link 
-            :href="route('newsletter.subscribers.index')"
-            class="inline-flex items-center p-2 text-uh-gray hover:text-uh-slate bg-uh-cream/50 hover:bg-uh-cream rounded-lg transition-colors duration-200"
-          >
-            <ArrowLeftIcon class="w-5 h-5" />
-          </Link>
-          <div>
-            <div class="flex items-center gap-3">
-              <h2 class="text-2xl font-bold text-uh-slate dark:text-uh-white leading-tight">
-                {{ displayName(subscriber) }}
-              </h2>
-              <span :class="`inline-flex px-3 py-1 text-sm font-medium rounded-full ${statusColors[subscriber.status]}`">
-                {{ subscriber.status }}
-              </span>
+      <div class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-4">
+            <Link 
+              :href="route('newsletter.subscribers.index')"
+              class="inline-flex items-center p-2 text-uh-gray hover:text-uh-slate bg-uh-cream/50 hover:bg-uh-cream rounded-lg transition-colors duration-200"
+            >
+              <ArrowLeftIcon class="w-5 h-5" />
+            </Link>
+            <div>
+              <div class="flex items-center gap-3">
+                <h2 class="text-2xl font-bold text-uh-slate dark:text-uh-white leading-tight">
+                  {{ displayName(subscriber) }}
+                </h2>
+                <span :class="`inline-flex px-3 py-1 text-sm font-medium rounded-full ${statusColors[subscriber.status]}`">
+                  {{ subscriber.status }}
+                </span>
+              </div>
+              <p class="mt-1 text-uh-gray dark:text-gray-400 flex items-center gap-2">
+                <EnvelopeIcon class="w-4 h-4" />
+                {{ subscriber.email }}
+              </p>
             </div>
-            <p class="mt-1 text-uh-gray dark:text-gray-400 flex items-center gap-2">
-              <EnvelopeIcon class="w-4 h-4" />
-              {{ subscriber.email }}
-            </p>
           </div>
-        </div>
-        <div class="flex items-center gap-3">
-          <button 
-            @click="deleteSubscriber"
-            class="inline-flex items-center px-4 py-2.5 bg-uh-red hover:bg-uh-brick text-white font-medium rounded-lg transition-colors duration-200 shadow-sm"
-          >
-            <TrashIcon class="w-4 h-4 mr-2" />
-            Delete
-          </button>
+          <div class="flex items-center gap-3">
+            <button 
+              @click="deleteSubscriber"
+              class="inline-flex items-center px-4 py-2.5 bg-uh-red hover:bg-uh-brick text-white font-medium rounded-lg transition-colors duration-200 shadow-sm"
+            >
+              <TrashIcon class="w-4 h-4 mr-2" />
+              Delete
+            </button>
+          </div>
         </div>
       </div>
     </template>

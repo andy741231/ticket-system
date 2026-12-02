@@ -4,6 +4,7 @@ import { Head, Link, useForm, router } from '@inertiajs/vue3';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import { useAppContext, useHasAny } from '@/Extensions/useAuthz';
 import ReadOnlyBanner from '@/Components/ReadOnlyBanner.vue';
+import { confirmDialog } from '@/Utils/dialog';
 
 const props = defineProps({
   role: { type: Object, required: true },
@@ -43,9 +44,9 @@ function attachPermission(permissionId) {
   router.post(route('admin.rbac.roles.permissions.attach', [props.role.id, permissionId]), {}, { preserveScroll: true });
 }
 
-function detachPermission(permissionId) {
+async function detachPermission(permissionId) {
   if (!canManageRbacRoles || !props.role.is_mutable) return;
-  if (!confirm('Detach this permission from the role?')) return;
+  if (!(await confirmDialog('Detach this permission from the role?', { title: 'Detach permission', danger: true, confirmText: 'Detach' }))) return;
   router.delete(route('admin.rbac.roles.permissions.detach', [props.role.id, permissionId]), { preserveScroll: true });
 }
 </script>
@@ -55,17 +56,19 @@ function detachPermission(permissionId) {
 
   <AuthenticatedLayout>
     <template #header>
-      <div class="flex items-center justify-between">
-        <h2 class="text-xl font-semibold leading-tight text-gray-800 dark:text-gray-200">Edit Role</h2>
-        <div class="flex items-center gap-3">
-          <div class="text-xs text-gray-600 dark:text-gray-300 flex items-center gap-1">
-            <span>Context:</span>
-            <span class="inline-flex items-center rounded-full border border-uh-gold bg-uh-cream px-2 py-0.5 text-uh-black">
-              <span v-if="currentApp">{{ currentApp.name }}</span>
-              <span v-else class="font-mono">{{ currentAppSlug || 'global' }}</span>
-            </span>
+      <div class="mx-auto max-w-3xl sm:px-6 lg:px-8">
+        <div class="flex items-center justify-between">
+          <h2 class="text-xl font-semibold leading-tight text-gray-800 dark:text-gray-200">Edit Role</h2>
+          <div class="flex items-center gap-3">
+            <div class="text-xs text-gray-600 dark:text-gray-300 flex items-center gap-1">
+              <span>Context:</span>
+              <span class="inline-flex items-center rounded-full border border-uh-gold bg-uh-cream px-2 py-0.5 text-uh-black">
+                <span v-if="currentApp">{{ currentApp.name }}</span>
+                <span v-else class="font-mono">{{ currentAppSlug || 'global' }}</span>
+              </span>
+            </div>
+            <Link :href="route('admin.rbac.roles.index')" class="text-sm text-uh-teal hover:underline">Back to Roles</Link>
           </div>
-          <Link :href="route('admin.rbac.roles.index')" class="text-sm text-uh-teal hover:underline">Back to Roles</Link>
         </div>
       </div>
     </template>
@@ -118,7 +121,7 @@ function detachPermission(permissionId) {
           </div>
 
           <div class="flex items-center gap-2">
-            <button type="submit" :disabled="form.processing || isReadOnly" class="inline-flex items-center rounded-md bg-uh-teal px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-uh-teal/90 disabled:opacity-60">Save Changes</button>
+            <button type="submit" :disabled="form.processing || isReadOnly" class="inline-flex items-center rounded-md bg-uh-green px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-uh-forest disabled:opacity-60">Save Changes</button>
             <Link :href="route('admin.rbac.roles.index')" class="text-sm text-gray-700 hover:underline dark:text-gray-300">Cancel</Link>
           </div>
         </form>
@@ -154,7 +157,7 @@ function detachPermission(permissionId) {
           <div class="space-y-3">
             <div class="flex items-center gap-2">
               <input v-model="search" @keyup.enter="submitPermissionSearch" type="text" placeholder="Search permissions (name or key)" :disabled="isReadOnly" class="block w-full rounded-md border-gray-300 disabled:bg-gray-100 dark:border-gray-700 dark:bg-gray-900" />
-              <button type="button" :disabled="isReadOnly" class="rounded-md bg-uh-teal px-3 py-2 text-sm text-white disabled:opacity-60" @click="submitPermissionSearch">Search</button>
+              <button type="button" :disabled="isReadOnly" class="rounded-md bg-uh-green px-3 py-2 text-sm text-white disabled:opacity-60" @click="submitPermissionSearch">Search</button>
             </div>
 
             <div class="overflow-hidden rounded-md border border-gray-200 dark:border-gray-700">

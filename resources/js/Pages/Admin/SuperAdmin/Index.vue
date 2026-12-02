@@ -4,6 +4,7 @@ import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue'
 import PrimaryButton from '@/Components/PrimaryButton.vue'
 import DangerButton from '@/Components/DangerButton.vue'
 import { computed, ref } from 'vue'
+import { confirmDialog } from '@/Utils/dialog';
 
 const props = defineProps({
   superAdmins: { type: Array, required: true },
@@ -19,19 +20,19 @@ const revokeForm = useForm({ user_id: '' })
 const superAdminIds = computed(() => new Set(props.superAdmins.map(u => u.id)))
 const grantableUsers = computed(() => props.users.filter(u => !superAdminIds.value.has(u.id)))
 
-function grant() {
+async function grant() {
   if (!canManage.value) return
   if (!grantForm.user_id) return
-  if (!confirm('Grant super admin to this user? This gives full access.')) return
+  if (!(await confirmDialog('Grant super admin to this user? This gives full access.', { title: 'Grant super admin', confirmText: 'Grant' }))) return
   grantForm.post(route('admin.superadmin.grant'), {
     preserveScroll: true,
     onSuccess: () => grantForm.reset('user_id'),
   })
 }
 
-function revoke(id) {
+async function revoke(id) {
   if (!canManage.value) return
-  if (!confirm('Revoke super admin from this user?')) return
+  if (!(await confirmDialog('Revoke super admin from this user?', { title: 'Revoke super admin', danger: true, confirmText: 'Revoke' }))) return
   revokeForm.user_id = id
   revokeForm.post(route('admin.superadmin.revoke'), {
     preserveScroll: true,
@@ -44,9 +45,11 @@ function revoke(id) {
   <Head title="Super Admin Management" />
   <AuthenticatedLayout>
     <template #header>
-      <h2 class="font-semibold text-xl text-gray-800 dark:text-gray-200 leading-tight">
-        Super Admin Management
-      </h2>
+      <div class="max-w-5xl mx-auto sm:px-6 lg:px-8">
+        <h2 class="font-semibold text-xl text-gray-800 dark:text-gray-200 leading-tight">
+          Super Admin Management
+        </h2>
+      </div>
     </template>
 
     <div class="py-6">

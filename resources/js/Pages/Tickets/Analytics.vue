@@ -388,22 +388,24 @@ onBeforeUnmount(() => {
     <Head title="Ticket Analytics" />
     <AuthenticatedLayout>
         <template #header>
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <h2 class="font-bold text-2xl text-gray-800 dark:text-gray-200 leading-tight">Ticket Analytics</h2>
-                <div class="flex items-center space-x-3">
-                    <div class="inline-flex rounded-lg shadow-sm">
-                        <button @click="toggleViewMode('table')" :class="['px-4 py-2 text-sm font-medium rounded-l-lg border transition-all duration-200 focus:z-10 focus:ring-2 focus:ring-uh-red', viewMode === 'table' ? 'bg-uh-red border-uh-red text-white' : 'bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700']">
-                            <font-awesome-icon :icon="['fas', 'table']" class="mr-2" />Table
-                        </button>
-                        <button @click="toggleViewMode('chart')" :class="['px-4 py-2 text-sm font-medium rounded-r-lg border-t border-b border-r transition-all duration-200 focus:z-10 focus:ring-2 focus:ring-uh-red', viewMode === 'chart' ? 'bg-uh-red border-uh-red text-white' : 'bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700']">
-                            <font-awesome-icon :icon="['fas', 'chart-bar']" class="mr-2" />Charts
-                        </button>
-                    </div>
-                    <button @click="exportToPDF" :disabled="loading || !analyticsData" class="inline-flex items-center px-4 py-2 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg font-semibold text-sm text-gray-700 dark:text-gray-300 shadow-sm hover:bg-gray-50 dark:hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-uh-red focus:ring-offset-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed">
-                        <font-awesome-icon :icon="['fas', 'file-pdf']" class="mr-2 text-red-600" />Export PDF
-                    </button>
-                </div>
-            </div>
+          <div class="max-w-7xl mx-auto sm:px-6 lg:px-8">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <h2 class="font-bold text-2xl text-gray-800 dark:text-gray-200 leading-tight">Ticket Analytics</h2>
+                  <div class="flex items-center space-x-3">
+                      <div class="inline-flex rounded-lg shadow-sm">
+                          <button @click="toggleViewMode('table')" :class="['px-4 py-2 text-sm font-medium rounded-l-lg border transition-all duration-200 focus:z-10 focus:ring-2 focus:ring-uh-red', viewMode === 'table' ? 'bg-uh-red border-uh-red text-white' : 'bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700']">
+                              <font-awesome-icon :icon="['fas', 'table']" class="mr-2" />Table
+                          </button>
+                          <button @click="toggleViewMode('chart')" :class="['px-4 py-2 text-sm font-medium rounded-r-lg border-t border-b border-r transition-all duration-200 focus:z-10 focus:ring-2 focus:ring-uh-red', viewMode === 'chart' ? 'bg-uh-red border-uh-red text-white' : 'bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700']">
+                              <font-awesome-icon :icon="['fas', 'chart-bar']" class="mr-2" />Charts
+                          </button>
+                      </div>
+                      <button @click="exportToPDF" :disabled="loading || !analyticsData" class="inline-flex items-center px-4 py-2 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg font-semibold text-sm text-gray-700 dark:text-gray-300 shadow-sm hover:bg-gray-50 dark:hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-uh-red focus:ring-offset-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed">
+                          <font-awesome-icon :icon="['fas', 'file-pdf']" class="mr-2 text-red-600" />Export PDF
+                      </button>
+                  </div>
+              </div>
+          </div>
         </template>
 
         <div class="py-12">
@@ -607,7 +609,7 @@ onBeforeUnmount(() => {
                                                 <font-awesome-icon :icon="['fas', 'search']" class="text-4xl text-gray-300 dark:text-gray-600 mb-4" />
                                                 <p class="text-lg font-medium">No tickets found</p>
                                                 <p class="text-sm mt-1">Try adjusting your filters or search query.</p>
-                                                <button @click="resetFilters" class="mt-4 text-uh-red hover:text-red-700 font-medium text-sm">Clear all filters</button>
+                                                <button @click="resetFilters" class="mt-4 text-uh-red hover:text-red-700 dark:text-red-400 dark:hover:text-red-300 font-medium text-sm">Clear all filters</button>
                                             </div>
                                         </td>
                                     </tr>

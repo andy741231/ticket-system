@@ -24,6 +24,7 @@ import InputError from '@/Components/InputError.vue';
 import axios from 'axios';
 import { library } from '@fortawesome/fontawesome-svg-core';
 import { FontAwesomeIcon } from '@fortawesome/vue-fontawesome';
+import { promptDialog } from '@/Utils/dialog';
 import {
   faBold,
   faItalic,
@@ -589,6 +590,8 @@ const insertImage = (imageUrl) => {
 
 const handleKeydown = (event) => {
   if (event.key === 'Escape') {
+    // Mark as handled so an enclosing dialog (e.g. the newsletter text editor) stays open
+    if (showLinkDialog.value) event.preventDefault();
     resetLinkDialog();
   } else if (event.key === 'Enter' && event.ctrlKey) {
     event.preventDefault();
@@ -602,9 +605,9 @@ const setLink = () => {
   openLinkDialog(previousUrl);
 };
 
-const addImage = () => {
+const addImage = async () => {
   if (!editor) return;
-  const url = window.prompt('Enter the URL of the image:');
+  const url = await promptDialog('Enter the URL of the image:', { title: 'Insert image', inputType: 'url' });
   if (url) {
     editor.chain().focus().setImage({ src: url }).run();
   }
@@ -946,7 +949,7 @@ onMounted(() => {
 
     <!-- Link Dialog -->
     <div v-if="showLinkDialog" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50" @click.self="resetLinkDialog">
-      <div class="bg-white rounded-lg shadow-xl w-full max-w-md p-6 mx-4" @keydown.esc="resetLinkDialog">
+      <div class="bg-white rounded-lg shadow-xl w-full max-w-md p-6 mx-4" @keydown.esc.prevent="resetLinkDialog">
         <h3 class="text-lg font-medium text-gray-900 mb-4">{{ isEditingLink ? 'Edit Link' : 'Insert Link' }}</h3>
 
         <div>
@@ -1033,7 +1036,7 @@ onMounted(() => {
 
         <!-- Image Upload Dialog -->
         <div v-if="showImageDialog" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50" @click.self="resetImageDialog">
-          <div class="bg-white rounded-lg shadow-xl w-full max-w-lg p-6 mx-4" @keydown.esc="resetImageDialog">
+          <div class="bg-white rounded-lg shadow-xl w-full max-w-lg p-6 mx-4" @keydown.esc.prevent="resetImageDialog">
             <h3 class="text-lg font-medium text-gray-900 mb-4">Insert Image</h3>
 
         <!-- Image Position Presets -->

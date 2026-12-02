@@ -64,7 +64,7 @@
             </div>
         </header>
         <section>
-            {!! $campaign->html_content !!}
+            {!! $html !!}
         </section>
     </article>
 </main>

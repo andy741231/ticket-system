@@ -19,9 +19,11 @@ const canManageOverrides = useHasAny(['admin.rbac.overrides.manage']);
 
   <AuthenticatedLayout>
     <template #header>
-      <h2 class="text-xl font-semibold leading-tight text-gray-800 dark:text-gray-200">
-        RBAC Administration
-      </h2>
+      <div class="mx-auto max-w-7xl sm:px-6 lg:px-8">
+        <h2 class="text-xl font-semibold leading-tight text-gray-800 dark:text-gray-200">
+          RBAC Administration
+        </h2>
+      </div>
     </template>
 
     <div class="py-6">
@@ -93,7 +95,7 @@ const canManageOverrides = useHasAny(['admin.rbac.overrides.manage']);
               <Link
                 v-if="canAccessUserAdmin"
                 :href="route('admin.dashboard')"
-                class="inline-flex items-center rounded-md bg-uh-teal px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-uh-teal/90 focus:outline-none focus:ring-2 focus:ring-uh-teal focus:ring-offset-2 dark:focus:ring-offset-gray-800"
+                class="inline-flex items-center rounded-md bg-uh-green px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-uh-forest focus:outline-none focus:ring-2 focus:ring-uh-teal focus:ring-offset-2 dark:focus:ring-offset-gray-800"
               >
                 Go to User Admin
               </Link>

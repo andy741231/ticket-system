@@ -306,7 +306,7 @@ const navigate = (url) => {
                 <div class="flex h-20 shadow shrink-0 items-center px-4">
                     <Link :href="route('dashboard')" class="flex items-center">
                         <img class="rounded-lg h-12 w-12" src="https://placehold.co/60/c8102e/fff?text=UHPH">
-                        <span class="text-white ml-3 text-xl font-bold whitespace-nowrap">
+                        <span class="text-gray-900 dark:text-white ml-3 text-xl font-bold whitespace-nowrap">
                             The Hub
                         </span>
                     </Link>
@@ -332,7 +332,7 @@ const navigate = (url) => {
                                 :class="[
                                     route().current('dashboard')
                                         ? 'text-white'
-                                        : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-white'
+                                        : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-uh-forest'
                                 ]"
                             />
                             <span class="ml-3 font-medium">Dashboard</span>
@@ -342,7 +342,7 @@ const navigate = (url) => {
                         <button
                             v-if="isSuperAdmin || hasAny(['tickets.app.access'])"
                             type="button"
-                            class="group flex w-full items-center px-3 py-2.5 rounded-md text-sm font-medium transition-all duration-200"
+                            class="group flex w-full items-center px-3 py-2.5 rounded-md text-sm font-medium transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-uh-red focus-visible:ring-offset-1 dark:focus-visible:ring-offset-gray-800"
                             :class="[
                                 (ticketsOpen || route().current('tickets.*'))
                                     ? 'text-uh-slate dark:text-gray-400 hover:bg-gray-100/60 dark:hover:bg-gray-700/60 hover:text-uh-forest'
@@ -358,7 +358,7 @@ const navigate = (url) => {
                                 class="h-5 w-5 flex-shrink-0 transition-colors duration-200"
                                 :class="[
                                     route().current('tickets.*')
-                                        ? 'text-white'
+                                        ? 'text-uh-red dark:text-white'
                                         : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-uh-forest'
                                 ]"
                             />
@@ -394,7 +394,7 @@ const navigate = (url) => {
                                     :class="[
                                         route().current('tickets.index')
                                             ? 'text-white'
-                                            : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-white'
+                                            : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-uh-forest'
                                     ]"
                                 />
                                 <span class="ml-3 font-medium">All Tickets</span>
@@ -417,7 +417,7 @@ const navigate = (url) => {
                                     :class="[
                                         route().current('tickets.analytics')
                                             ? 'text-white'
-                                            : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-white'
+                                            : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-uh-forest'
                                     ]"
                                 />
                                 <span class="ml-3 font-medium">Analytics</span>
@@ -441,7 +441,7 @@ const navigate = (url) => {
                                     :class="[
                                         route().current('tickets.labels.*')
                                             ? 'text-white'
-                                            : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-white'
+                                            : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-uh-forest'
                                     ]"
                                 />
                                 <span class="ml-3 font-medium">Label Manager</span>
@@ -452,7 +452,7 @@ const navigate = (url) => {
                         <button
                             v-if="isSuperAdmin || hasAny(['docs.app.access'])"
                             type="button"
-                            class="group flex w-full items-center px-3 py-2.5 rounded-md text-sm font-medium transition-all duration-200"
+                            class="group flex w-full items-center px-3 py-2.5 rounded-md text-sm font-medium transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-uh-red focus-visible:ring-offset-1 dark:focus-visible:ring-offset-gray-800"
                             :class="[
                                 (docsOpen || route().current('docs.*'))
                                     ? 'text-uh-slate dark:text-gray-400 hover:bg-gray-100/60 dark:hover:bg-gray-700/60 hover:text-uh-forest'
@@ -468,7 +468,7 @@ const navigate = (url) => {
                                 class="h-5 w-5 flex-shrink-0 transition-colors duration-200"
                                 :class="[
                                     route().current('docs.*')
-                                        ? 'text-white'
+                                        ? 'text-uh-red dark:text-white'
                                         : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-uh-forest'
                                 ]"
                             />
@@ -504,7 +504,7 @@ const navigate = (url) => {
                                     :class="[
                                         (route().current('docs.index') || route().current('docs.create'))
                                             ? 'text-white'
-                                            : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-white'
+                                            : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-uh-forest'
                                     ]"
                                 />
                                 <span class="ml-3 font-medium">All Documents</span>
@@ -528,7 +528,7 @@ const navigate = (url) => {
                                     :class="[
                                         route().current('docs.flag-words.*')
                                             ? 'text-white'
-                                            : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-white'
+                                            : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-uh-forest'
                                     ]"
                                 />
                                 <span class="ml-3 font-medium">Flag Words</span>
@@ -553,7 +553,7 @@ const navigate = (url) => {
                                 :class="[
                                     route().current('directory.*')
                                         ? 'text-white'
-                                        : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-white'
+                                        : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-uh-forest'
                                 ]"
                             />
                             <span class="ml-3 font-medium">Directory</span>
@@ -563,7 +563,7 @@ const navigate = (url) => {
                         <button
                             v-if="isSuperAdmin || hasAny(['newsletter.app.access'])"
                             type="button"
-                            class="group flex w-full items-center px-3 py-2.5 rounded-md text-sm font-medium transition-all duration-200"
+                            class="group flex w-full items-center px-3 py-2.5 rounded-md text-sm font-medium transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-uh-red focus-visible:ring-offset-1 dark:focus-visible:ring-offset-gray-800"
                             :class="[
                                 (newsletterOpen || route().current('newsletter.*'))
                                     ? 'text-uh-slate dark:text-gray-400 hover:bg-gray-100/60 dark:hover:bg-gray-700/60 hover:text-uh-forest'
@@ -579,7 +579,7 @@ const navigate = (url) => {
                                 class="h-5 w-5 flex-shrink-0 transition-colors duration-200"
                                 :class="[
                                     route().current('newsletter.*')
-                                        ? 'text-white'
+                                        ? 'text-uh-red dark:text-white'
                                         : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-uh-forest'
                                 ]"
                             />
@@ -615,7 +615,7 @@ const navigate = (url) => {
                                     :class="[
                                         route().current('newsletter.index')
                                             ? 'text-white'
-                                            : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-white'
+                                            : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-uh-forest'
                                     ]"
                                 />
                                 <span class="ml-3 font-medium">Latest News</span>
@@ -639,7 +639,7 @@ const navigate = (url) => {
                                     :class="[
                                         route().current('newsletter.dashboard')
                                             ? 'text-white'
-                                            : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-white'
+                                            : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-uh-forest'
                                     ]"
                                 />
                                 <span class="ml-3 font-medium">Dashboard</span>
@@ -686,7 +686,7 @@ const navigate = (url) => {
                                     :class="[
                                         route().current('newsletter.templates.*')
                                             ? 'text-white'
-                                            : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-white'
+                                            : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-uh-forest'
                                     ]"
                                 />
                                 <span class="ml-3 font-medium">Templates</span>
@@ -710,7 +710,7 @@ const navigate = (url) => {
                                     :class="[
                                         route().current('newsletter.subscribers.*')
                                             ? 'text-white'
-                                            : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-white'
+                                            : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-uh-forest'
                                     ]"
                                 />
                                 <span class="ml-3 font-medium">Subscribers</span>
@@ -734,7 +734,7 @@ const navigate = (url) => {
                                     :class="[
                                         route().current('newsletter.analytics')
                                             ? 'text-white'
-                                            : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-white'
+                                            : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-uh-forest'
                                     ]"
                                 />
                                 <span class="ml-3 font-medium">Analytics</span>
@@ -773,7 +773,7 @@ const navigate = (url) => {
                         ">
                             <button
                                 @click="userMgmtOpen = !userMgmtOpen"
-                                class="group flex items-center w-full px-3 py-2.5 rounded-md text-sm font-medium transition-all duration-200"
+                                class="group flex items-center w-full px-3 py-2.5 rounded-md text-sm font-medium transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-uh-red focus-visible:ring-offset-1 dark:focus-visible:ring-offset-gray-800"
                                 :class="[
                                     (userMgmtOpen || route().current('admin.*'))
                                         ? 'text-uh-slate dark:text-gray-400 hover:bg-gray-100/60 dark:hover:bg-gray-700/60 hover:text-uh-forest'
@@ -785,7 +785,7 @@ const navigate = (url) => {
                                     class="h-5 w-5 flex-shrink-0 transition-colors duration-200"
                                     :class="[
                                         route().current('admin.*')
-                                            ? 'text-white'
+                                            ? 'text-uh-red dark:text-white'
                                         : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-uh-forest'
                                     ]"
                                 />
@@ -820,7 +820,7 @@ const navigate = (url) => {
                                         :class="[
                                             route().current('admin.users.*')
                                                 ? 'text-white'
-                                                : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-white'
+                                                : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-uh-forest'
                                         ]"
                                     />
                                     <span class="ml-3 font-medium">All Users</span>
@@ -844,7 +844,7 @@ const navigate = (url) => {
                                         :class="[
                                             route().current('admin.invites.*')
                                                 ? 'text-white'
-                                                : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-white'
+                                                : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-uh-forest'
                                         ]"
                                     />
                                     <span class="ml-3 font-medium">Invites</span>
@@ -868,7 +868,7 @@ const navigate = (url) => {
                                         :class="[
                                             route().current('admin.rbac.*')
                                                 ? 'text-white'
-                                                : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-white'
+                                                : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-uh-forest'
                                         ]"
                                     />
                                     <span class="ml-3 font-medium">RBAC Admin</span>
@@ -892,7 +892,7 @@ const navigate = (url) => {
                                         :class="[
                                             route().current('admin.superadmin.*')
                                                 ? 'text-white'
-                                                : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-white'
+                                                : 'text-gray-400 dark:group-hover:text-gray-200 group-hover:text-uh-forest'
                                         ]"
                                     />
                                     <span class="ml-3 font-medium">Super Admin</span>

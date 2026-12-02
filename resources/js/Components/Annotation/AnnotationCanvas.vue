@@ -810,6 +810,7 @@ import Avatar from '@/Components/Avatar.vue'
 import RichTextEditor from '@/Components/RichTextEditor.vue'
 import MentionAutocomplete from '@/Components/MentionAutocomplete.vue'
 import { renderMentions } from '@/Utils/mentionUtils'
+import { confirmDialog } from '@/Utils/dialog'
 
 const props = defineProps({
   imageUrl: {
@@ -1726,8 +1727,8 @@ const addComment = () => {
   console.log('[AnnotationCanvas.addComment] Comment emitted, input cleared')
 }
 
-const deleteComment = (comment) => {
-  if (confirm('Are you sure you want to delete this comment?')) {
+const deleteComment = async (comment) => {
+  if (await confirmDialog('Are you sure you want to delete this comment?', { title: 'Delete comment?', danger: true, confirmText: 'Delete' })) {
     emit('comment-deleted', comment)
   }
 }

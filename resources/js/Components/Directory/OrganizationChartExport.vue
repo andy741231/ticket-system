@@ -6,6 +6,7 @@ import SecondaryButton from '@/Components/SecondaryButton.vue';
 import TextInput from '@/Components/TextInput.vue';
 import InputLabel from '@/Components/InputLabel.vue';
 import axios from 'axios';
+import { confirmDialog, alertDialog } from '@/Utils/dialog';
 
 const props = defineProps({
   show: Boolean,
@@ -237,7 +238,7 @@ const exportChart = async () => {
     emit('close');
   } catch (error) {
     console.error('Export failed:', error);
-    alert('Failed to export chart. Please try again.');
+    await alertDialog('Failed to export chart. Please try again.', { variant: 'error', title: 'Export failed' });
   } finally {
     isExporting.value = false;
   }
@@ -447,7 +448,7 @@ const handleLogoUpload = async (event) => {
 
 // Handle logo delete
 const handleLogoDelete = async (logo) => {
-  if (!confirm(`Are you sure you want to delete "${logo.filename}"?`)) {
+  if (!(await confirmDialog(`Are you sure you want to delete "${logo.filename}"?`, { title: 'Delete logo', danger: true, confirmText: 'Delete' }))) {
     return;
   }
 
@@ -463,7 +464,7 @@ const handleLogoDelete = async (logo) => {
     }
   } catch (error) {
     console.error('Delete failed:', error);
-    alert('Failed to delete logo');
+    await alertDialog('Failed to delete logo', { variant: 'error', title: 'Delete failed' });
   }
 };
 
@@ -555,7 +556,7 @@ const formatDate = (timestamp) => {
                   <div class="absolute top-1 right-1 opacity-0 group-hover:opacity-100 transition-opacity">
                     <button
                       @click="selectedLogo = logo.url"
-                      class="p-1 text-uh-teal hover:text-uh-teal-dark dark:text-uh-teal-light dark:hover:text-uh-teal"
+                      class="p-1 text-uh-green hover:text-uh-forest dark:text-uh-teal dark:hover:text-emerald-300"
                       title="Select this logo"
                     >
                       <font-awesome-icon icon="check" class="h-3 w-3" />

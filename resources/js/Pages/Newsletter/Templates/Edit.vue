@@ -1,4 +1,5 @@
 <script setup>
+import { confirmDialog } from '@/Utils/dialog';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { ref, watch } from 'vue';
@@ -64,8 +65,8 @@ function submit() {
     });
 }
 
-function deleteTemplate() {
-  if (confirm(`Delete template "${props.template.name}"? This cannot be undone.`)) {
+async function deleteTemplate() {
+  if (await confirmDialog(`Delete template "${props.template.name}"? This cannot be undone.`, { danger: true, title: 'Delete template', confirmText: 'Delete' })) {
     router.delete(route('newsletter.templates.destroy', props.template.id));
   }
 }
@@ -79,20 +80,22 @@ function toggleHtmlView() {
   <Head :title="`Edit Template - ${props.template.name}`" />
   <AuthenticatedLayout>
     <template #header>
-      <div class="flex items-center justify-between">
-        <div>
-          <h2 class="font-semibold text-xl text-gray-800 dark:text-gray-200 leading-tight">
-            Edit Template
-          </h2>
-          <p class="mt-1 text-sm text-gray-600 dark:text-gray-400">
-            Update name, description, and content
-          </p>
-        </div>
-        <div class="flex items-center gap-3">
-          <Link :href="route('newsletter.templates.index')" class="text-sm text-gray-600 dark:text-gray-300 hover:underline">
-            Back to Templates
-          </Link>
-          <button @click="deleteTemplate" class="text-sm text-red-600 hover:text-red-800 dark:text-red-400 dark:hover:text-red-300">Delete</button>
+      <div class="max-w-7xl mx-auto sm:px-6 lg:px-8">
+        <div class="flex items-center justify-between">
+          <div>
+            <h2 class="font-semibold text-xl text-gray-800 dark:text-gray-200 leading-tight">
+              Edit Template
+            </h2>
+            <p class="mt-1 text-sm text-gray-600 dark:text-gray-400">
+              Update name, description, and content
+            </p>
+          </div>
+          <div class="flex items-center gap-3">
+            <Link :href="route('newsletter.templates.index')" class="text-sm text-gray-600 dark:text-gray-300 hover:underline">
+              Back to Templates
+            </Link>
+            <button @click="deleteTemplate" class="text-sm text-red-600 hover:text-red-800 dark:text-red-400 dark:hover:text-red-300">Delete</button>
+          </div>
         </div>
       </div>
     </template>

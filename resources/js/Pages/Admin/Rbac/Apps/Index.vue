@@ -48,17 +48,19 @@ const submit = () => {
 
   <AuthenticatedLayout>
     <template #header>
-      <div class="flex items-center justify-between">
-        <h2 class="text-xl font-semibold leading-tight text-gray-800 dark:text-gray-200">Apps</h2>
-        <div class="flex items-center gap-3">
-          <div class="text-xs text-gray-600 dark:text-gray-300 flex items-center gap-1">
-            <span>Context:</span>
-            <span class="inline-flex items-center rounded-full border border-uh-gold bg-uh-cream px-2 py-0.5 text-uh-black">
-              <span v-if="currentApp">{{ currentApp.name }}</span>
-              <span v-else class="font-mono">{{ currentAppSlug || 'global' }}</span>
-            </span>
+      <div class="mx-auto max-w-7xl sm:px-6 lg:px-8">
+        <div class="flex items-center justify-between">
+          <h2 class="text-xl font-semibold leading-tight text-gray-800 dark:text-gray-200">Apps</h2>
+          <div class="flex items-center gap-3">
+            <div class="text-xs text-gray-600 dark:text-gray-300 flex items-center gap-1">
+              <span>Context:</span>
+              <span class="inline-flex items-center rounded-full border border-uh-gold bg-uh-cream px-2 py-0.5 text-uh-black">
+                <span v-if="currentApp">{{ currentApp.name }}</span>
+                <span v-else class="font-mono">{{ currentAppSlug || 'global' }}</span>
+              </span>
+            </div>
+            <Link :href="route('admin.rbac.dashboard')" class="text-sm text-uh-teal hover:underline">Back to RBAC</Link>
           </div>
-          <Link :href="route('admin.rbac.dashboard')" class="text-sm text-uh-teal hover:underline">Back to RBAC</Link>
         </div>
       </div>
     </template>
@@ -108,7 +110,7 @@ const submit = () => {
                   <button
                     type="submit"
                     :disabled="!canManageRbacPermissions || submitting"
-                    class="inline-flex items-center rounded-md bg-uh-teal px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-uh-teal/90 disabled:cursor-not-allowed disabled:opacity-50"
+                    class="inline-flex items-center rounded-md bg-uh-green px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-uh-forest disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {{ submitting ? 'Creating...' : 'Create App' }}
                   </button>
@@ -152,7 +154,7 @@ const submit = () => {
                   preserve-scroll
                   class="px-3 py-1 rounded border text-sm"
                   :class="[
-                    l.active ? 'bg-uh-teal text-white border-uh-teal' : 'border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800',
+                    l.active ? 'bg-uh-green text-white border-uh-green' : 'border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800',
                     !l.url && 'opacity-50 pointer-events-none',
                   ]"
                   v-html="l.label"

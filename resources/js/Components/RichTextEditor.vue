@@ -81,6 +81,7 @@
 
 <script setup>
 import { ref, watch, onMounted } from 'vue'
+import { promptDialog } from '@/Utils/dialog'
 
 const props = defineProps({
   modelValue: {
@@ -184,9 +185,20 @@ const isFormatActive = (command) => {
   return document.queryCommandState(command)
 }
 
-const insertLink = () => {
-  const url = prompt('Enter URL:')
+const insertLink = async () => {
+  // Remember the selection: focus moves to the dialog while it is open
+  const sel = window.getSelection()
+  const savedRange = sel && sel.rangeCount && editorRef.value?.contains(sel.anchorNode)
+    ? sel.getRangeAt(0).cloneRange()
+    : null
+  const url = await promptDialog('Enter URL:', { title: 'Insert link', inputType: 'url' })
   if (url) {
+    if (savedRange) {
+      editorRef.value?.focus()
+      const current = window.getSelection()
+      current.removeAllRanges()
+      current.addRange(savedRange)
+    }
     applyFormat('createLink', url)
   }
 }

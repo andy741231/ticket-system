@@ -391,8 +391,10 @@ function setPreset(val) {
     </span>
 
     <teleport to="body">
+      <!-- data-builder-popover: the email builder treats clicks here as inside its panel -->
       <div v-if="isOpen"
-           class="fixed z-[1000] w-80 sm:w-96 p-3 rounded-md border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 shadow-xl"
+           data-builder-popover
+           class="fixed z-[1000] w-80 sm:w-96 p-3 rounded-md border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 shadow-xl"
            :style="{ top: portalPos.top + 'px', left: portalPos.left + 'px', minWidth: portalPos.minWidth + 'px' }"
            ref="pickerRef"
            @mousedown.stop
@@ -458,7 +460,7 @@ function setPreset(val) {
 
 
           <div class="flex justify-end pt-2">
-            <button type="button" class="text-xs px-2 py-1 rounded bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600" @click="isOpen = false">Done</button>
+            <button type="button" class="text-xs font-medium px-3 py-1 rounded border border-gray-300 dark:border-gray-500 bg-gray-100 dark:bg-gray-600 text-gray-800 dark:text-gray-100 hover:bg-gray-200 dark:hover:bg-gray-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-uh-red" @click="isOpen = false">Done</button>
           </div>
         </div>
       </div>

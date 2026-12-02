@@ -46,8 +46,16 @@ class SendEmailToSubscriber implements ShouldQueue
         $campaign = $scheduledSend->campaign;
         $subscriber = $scheduledSend->subscriber;
 
-        // Check if campaign is still active
-        if (!in_array($campaign->status, ['sending', 'scheduled'])) {
+        // Paused after this job was queued: put the send back so resume sends it
+        if ($campaign->status === 'paused') {
+            $scheduledSend->update(['status' => 'pending']);
+            return;
+        }
+
+        // Check if campaign is still active. Recurring campaigns keep status
+        // 'active' while their occurrences send.
+        $isActiveRecurring = $campaign->send_type === 'recurring' && $campaign->status === 'active';
+        if (!$isActiveRecurring && !in_array($campaign->status, ['sending', 'scheduled'])) {
             $scheduledSend->update(['status' => 'skipped']);
             return;
         }
@@ -165,8 +173,7 @@ class SendEmailToSubscriber implements ShouldQueue
         // Update the scheduled send
         $scheduledSend->update([
             'status' => 'failed',
-            'failed_at' => now(),
-            'error' => $exception->getMessage(),
+            'error_message' => $exception->getMessage(),
         ]);
 
         // Record the error in the campaign

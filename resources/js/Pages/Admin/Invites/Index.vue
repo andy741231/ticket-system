@@ -4,19 +4,20 @@ import { Head, Link, router } from '@inertiajs/vue3';
 import PrimaryButton from '@/Components/PrimaryButton.vue';
 import DangerButton from '@/Components/DangerButton.vue';
 import SecondaryButton from '@/Components/SecondaryButton.vue';
+import { confirmDialog } from '@/Utils/dialog';
 
 defineProps({
     invites: Object,
 });
 
-const resendInvite = (invite) => {
-    if (confirm('Are you sure you want to resend this invitation?')) {
+const resendInvite = async (invite) => {
+    if (await confirmDialog('Are you sure you want to resend this invitation?', { title: 'Resend invitation', confirmText: 'Resend' })) {
         router.post(route('admin.invites.resend', invite.id));
     }
 };
 
-const cancelInvite = (invite) => {
-    if (confirm('Are you sure you want to cancel this invitation?')) {
+const cancelInvite = async (invite) => {
+    if (await confirmDialog('Are you sure you want to cancel this invitation?', { title: 'Cancel invitation', danger: true, confirmText: 'Cancel invitation', cancelText: 'Keep' })) {
         router.delete(route('admin.invites.destroy', invite.id));
     }
 };
@@ -67,22 +68,24 @@ const formatDate = (dateString) => {
         <Head title="Manage Invitations" />
 
         <template #header>
-            <div class="flex justify-between items-center">
-                <div>
-                    <h2 class="font-semibold text-xl text-uh-slate dark:text-uh-cream leading-tight">
-                        Manage Invitations
-                    </h2>
-                    <p class="text-sm text-uh-gray dark:text-gray-400 mt-1">Send and track user invitations</p>
-                </div>
-                <Link :href="route('admin.invites.create')">
-                    <PrimaryButton class="bg-uh-red hover:bg-uh-brick focus:bg-uh-chocolate active:bg-uh-chocolate focus:ring-uh-red">
-                        <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"/>
-                        </svg>
-                        Send Invitation
-                    </PrimaryButton>
-                </Link>
-            </div>
+          <div class="max-w-7xl mx-auto sm:px-6 lg:px-8">
+              <div class="flex justify-between items-center">
+                  <div>
+                      <h2 class="font-semibold text-xl text-uh-slate dark:text-uh-cream leading-tight">
+                          Manage Invitations
+                      </h2>
+                      <p class="text-sm text-uh-gray dark:text-gray-400 mt-1">Send and track user invitations</p>
+                  </div>
+                  <Link :href="route('admin.invites.create')">
+                      <PrimaryButton class="bg-uh-red hover:bg-uh-brick focus:bg-uh-chocolate active:bg-uh-chocolate focus:ring-uh-red">
+                          <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"/>
+                          </svg>
+                          Send Invitation
+                      </PrimaryButton>
+                  </Link>
+              </div>
+          </div>
         </template>
 
         <div class="py-6">

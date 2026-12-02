@@ -425,7 +425,7 @@ const timeAgo = (dateString) => {
                                 <div class="border border-gray-200 dark:border-gray-600 flex items-center space-x-1 bg-gray-100 dark:bg-gray-800 rounded-lg p-1 shrink-0">
                                     <button 
                                         @click="ownershipScope = (ownershipScope === 'assigned' ? null : 'assigned')" 
-                                        :class="{'bg-gray-200 dark:bg-transparent text-uh-slate dark:text-uh-cream': ownershipScope === 'assigned', 'text-gray-500 dark:text-gray-400': ownershipScope !== 'assigned'}" 
+                                        :class="{'bg-gray-200 dark:bg-transparent text-uh-slate dark:text-uh-cream': ownershipScope === 'assigned', 'text-gray-600 dark:text-gray-400': ownershipScope !== 'assigned'}" 
                                         class="p-3 rounded-md text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-uh-teal/50"
                                         aria-label="Assigned to me"
                                         :aria-pressed="ownershipScope === 'assigned'"
@@ -436,7 +436,7 @@ const timeAgo = (dateString) => {
                                     </button>
                                     <button 
                                         @click="ownershipScope = (ownershipScope === 'submitted' ? null : 'submitted')" 
-                                        :class="{'bg-gray-200 dark:bg-transparent text-uh-slate dark:text-uh-cream': ownershipScope === 'submitted', 'text-gray-500 dark:text-gray-400': ownershipScope !== 'submitted'}" 
+                                        :class="{'bg-gray-200 dark:bg-transparent text-uh-slate dark:text-uh-cream': ownershipScope === 'submitted', 'text-gray-600 dark:text-gray-400': ownershipScope !== 'submitted'}" 
                                         class="p-3 rounded-md text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-uh-teal/50"
                                         aria-label="Submitted by me"
                                         :aria-pressed="ownershipScope === 'submitted'"
@@ -460,7 +460,7 @@ const timeAgo = (dateString) => {
                                         </div>
                                         <button 
                                             @click="clearAllStatuses" 
-                                            class="w-full sm:w-auto shrink-0 px-3 py-1.5 text-xs font-medium rounded-lg bg-gray-200 hover:bg-gray-300 text-gray-700 dark:bg-gray-500 dark:hover:bg-gray-600 dark:text-gray-200 transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-uh-teal/50"
+                                            class="w-full sm:w-auto shrink-0 px-3 py-1.5 text-xs font-medium rounded-lg bg-gray-200 hover:bg-gray-300 text-gray-700 dark:bg-gray-600 dark:hover:bg-gray-500 dark:text-gray-100 transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-uh-teal/50"
                                         >
                                             Clear All
                                         </button>
@@ -510,7 +510,7 @@ const timeAgo = (dateString) => {
                                     Get started by creating a new ticket.
                                 </p>
                                 <div class="mt-6">
-                                    <Link :href="route('tickets.create')" class="inline-flex items-center px-4 py-2 border border-transparent shadow-sm text-sm font-medium rounded-md text-white bg-uh-teal hover:bg-uh-green focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-uh-teal">
+                                    <Link :href="route('tickets.create')" class="inline-flex items-center px-4 py-2 border border-transparent shadow-sm text-sm font-medium rounded-md text-white bg-uh-green hover:bg-uh-forest focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-uh-teal">
                                         <font-awesome-icon icon="plus" class="-ml-1 mr-2 h-5 w-5" />
                                         New Ticket
                                     </Link>
@@ -595,7 +595,7 @@ const timeAgo = (dateString) => {
                                                                 Get started by creating a new ticket.
                                                             </p>
                                                             <div class="mt-6">
-                                                                <Link :href="route('tickets.create')" class="inline-flex items-center px-4 py-2 border border-transparent shadow-sm text-sm font-medium rounded-md text-white bg-uh-teal hover:bg-uh-green focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-uh-teal">
+                                                                <Link :href="route('tickets.create')" class="inline-flex items-center px-4 py-2 border border-transparent shadow-sm text-sm font-medium rounded-md text-white bg-uh-green hover:bg-uh-forest focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-uh-teal">
                                                                     <font-awesome-icon icon="plus" class="-ml-1 mr-2 h-5 w-5" />
                                                                     New Ticket
                                                                 </Link>
@@ -672,7 +672,7 @@ const timeAgo = (dateString) => {
                                             v-html="link.label"
                                             :class="{
                                                 'px-4 py-2 text-sm font-medium rounded-md': true,
-                                                'bg-uh-teal text-white': link.active,
+                                                'bg-uh-green text-white': link.active,
                                                 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700': !link.active && link.url,
                                                 'text-gray-400 dark:text-gray-500 cursor-not-allowed': !link.url,
                                             }"

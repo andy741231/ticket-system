@@ -1,4 +1,5 @@
 <script setup>
+import { confirmDialog } from '@/Utils/dialog';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { ref, computed } from 'vue';
@@ -22,8 +23,8 @@ function updateGroup() {
   editForm.put(route('newsletter.groups.update', props.group.id));
 }
 
-function deleteGroup() {
-  if (confirm(`Delete group "${props.group.name}"?`)) {
+async function deleteGroup() {
+  if (await confirmDialog(`Delete group "${props.group.name}"?`, { danger: true, title: 'Delete group', confirmText: 'Delete' })) {
     router.delete(route('newsletter.groups.destroy', props.group.id));
   }
 }
@@ -90,13 +91,15 @@ const allPageSelected = computed({
   <Head :title="`Group: ${group.name}`" />
   <AuthenticatedLayout>
     <template #header>
-      <div class="flex items-center justify-between">
-        <h2 class="font-semibold text-xl text-gray-800 dark:text-gray-200 leading-tight">Group: {{ group.name }}</h2>
-        <div class="flex gap-2">
-          <Link :href="route('newsletter.groups.index')"
-                class="px-3 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-md hover:bg-gray-50 dark:hover:bg-gray-700">Back</Link>
-          <button @click="deleteGroup"
-                  class="px-3 py-2 text-sm font-medium text-white bg-red-600 border border-transparent rounded-md hover:bg-red-700">Delete</button>
+      <div class="max-w-7xl mx-auto sm:px-6 lg:px-8">
+        <div class="flex items-center justify-between">
+          <h2 class="font-semibold text-xl text-gray-800 dark:text-gray-200 leading-tight">Group: {{ group.name }}</h2>
+          <div class="flex gap-2">
+            <Link :href="route('newsletter.groups.index')"
+                  class="px-3 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-md hover:bg-gray-50 dark:hover:bg-gray-700">Back</Link>
+            <button @click="deleteGroup"
+                    class="px-3 py-2 text-sm font-medium text-white bg-red-600 border border-transparent rounded-md hover:bg-red-700">Delete</button>
+          </div>
         </div>
       </div>
     </template>

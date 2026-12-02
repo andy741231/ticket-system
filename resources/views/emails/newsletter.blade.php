@@ -23,8 +23,8 @@
             overflow: hidden; /* Contains the floated drop cap */
         }
 
-        /* Reset for mobile */
-        @media screen and (max-width: 600px) {
+        /* Reset for mobile (below the 700px email width) */
+        @media screen and (max-width: 700px) {
             .newsletter-content p.has-dropcap:first-letter {
                 font-size: 2.5em;
                 line-height: 1;

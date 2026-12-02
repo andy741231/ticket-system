@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Newsletter;
 use App\Http\Controllers\Controller;
 use App\Jobs\SendCampaign;
 use App\Jobs\ProcessRecurringCampaigns;
+use App\Services\Newsletter\RecurringCampaignScheduler;
 use App\Jobs\ProcessScheduledSends;
 use App\Models\Newsletter\Campaign;
 use App\Models\Newsletter\Group;
@@ -30,7 +31,7 @@ class CampaignController extends Controller
             $view = 'in_progress';
         }
         if ($view === 'in_progress') {
-            $query->whereIn('status', ['draft', 'scheduled', 'sending', 'paused', 'cancelled']);
+            $query->whereIn('status', ['draft', 'scheduled', 'sending', 'active', 'paused', 'cancelled']);
         } elseif ($view === 'sent') {
             // Archives: only show sent campaigns, exclude drafts
             $query->where('status', 'sent');
@@ -140,14 +141,14 @@ class CampaignController extends Controller
             ],
             'send_to_all' => 'boolean',
             'enable_tracking' => 'sometimes|boolean',
-            'status' => 'sometimes|in:draft,scheduled,sending,sent,paused,cancelled',
+            'status' => 'sometimes|in:draft,scheduled,sending,sent,active,paused,cancelled',
             'recurring_config' => 'required_if:send_type,recurring|array',
             'recurring_config.frequency' => 'required_if:send_type,recurring|in:daily,weekly,monthly,quarterly',
             'recurring_config.days_of_week' => 'required_if:recurring_config.frequency,weekly|array',
             'recurring_config.days_of_week.*' => 'integer|min:0|max:6',
             'recurring_config.day_of_month' => 'required_if:recurring_config.frequency,monthly|integer|min:1|max:31',
             'recurring_config.has_end_date' => 'boolean',
-            'recurring_config.end_date' => 'required_if:recurring_config.has_end_date,true|date|after:today',
+            'recurring_config.end_date' => 'required_if:recurring_config.has_end_date,true|nullable|date|after:today',
             'recurring_config.occurrences' => 'nullable|integer|min:1',
             // Temporary upload key used before campaign ID exists
             'temp_key' => 'nullable|string|max:255',
@@ -178,8 +179,12 @@ class CampaignController extends Controller
         // Ensure target_groups is always an array
         $data['target_groups'] = $data['target_groups'] ?? [];
         
-        // Set the initial status - respect the status parameter if provided, otherwise use send_type logic
-        if ($request->has('status')) {
+        // Set the initial status - respect the status parameter if provided, otherwise use send_type logic.
+        // Recurring campaigns are 'active' (picked up by the recurring scheduler) unless saved as a draft;
+        // the create form sends 'scheduled' for them.
+        if ($data['send_type'] === 'recurring') {
+            $data['status'] = $request->input('status') === 'draft' ? 'draft' : 'active';
+        } elseif ($request->has('status')) {
             $data['status'] = $request->input('status');
         } else {
             // Set the initial status based on send type
@@ -194,14 +199,18 @@ class CampaignController extends Controller
 
         // Format recurring config
         if ($data['send_type'] === 'recurring') {
+            $hasEndDate = (bool) ($data['recurring_config']['has_end_date'] ?? false);
             $data['recurring_config'] = [
                 'frequency' => $data['recurring_config']['frequency'],
-                'days_of_week' => $data['recurring_config']['days_of_week'] ?? [],
+                'days_of_week' => RecurringCampaignScheduler::normalizeDaysOfWeek($data['recurring_config']['days_of_week'] ?? []),
                 'day_of_month' => $data['recurring_config']['day_of_month'] ?? null,
-                'end_date' => $data['recurring_config']['has_end_date'] ? $data['recurring_config']['end_date'] : null,
+                'has_end_date' => $hasEndDate,
+                'end_date' => $hasEndDate ? ($data['recurring_config']['end_date'] ?? null) : null,
                 'occurrences' => $data['recurring_config']['occurrences'] ?? null,
+                // Scheduler bookkeeping: the first occurrence is scheduled_at
                 'last_scheduled_at' => null,
-                'next_scheduled_at' => now(), // Will be calculated by the job
+                'next_scheduled_at' => null,
+                'occurrences_sent' => 0,
             ];
             
             // For recurring campaigns, scheduled_at is when the first send should occur
@@ -406,7 +415,10 @@ class CampaignController extends Controller
         $metadata = $campaign->metadata ?? [];
         $isTestSend = $metadata['is_test_send'] ?? false;
         
-        if (!in_array($campaign->status, ['draft', 'scheduled']) && !$isTestSend) {
+        // Active recurring campaigns stay editable between occurrences
+        $isActiveRecurring = $campaign->send_type === 'recurring' && $campaign->status === 'active';
+
+        if (!in_array($campaign->status, ['draft', 'scheduled']) && !$isTestSend && !$isActiveRecurring) {
             return back()->with('error', 'Cannot edit a campaign that has been sent.');
         }
 
@@ -467,12 +479,16 @@ class CampaignController extends Controller
         $metadata = $campaign->metadata ?? [];
         $isTestSend = $metadata['is_test_send'] ?? false;
         
-        if (!in_array($campaign->status, ['draft', 'scheduled']) && !$isTestSend) {
+        $isActiveRecurring = $campaign->send_type === 'recurring' && $campaign->status === 'active';
+
+        if (!in_array($campaign->status, ['draft', 'scheduled']) && !$isTestSend && !$isActiveRecurring) {
             return back()->with('error', 'Cannot update a campaign that has been sent.');
         }
 
         // Ensure these are defined before any later use
         $wasScheduled = ($campaign->send_type === 'scheduled');
+        $wasRecurring = ($campaign->send_type === 'recurring');
+        $recurringScheduleChanged = false;
         $oldScheduledAt = $campaign->scheduled_at ? $campaign->scheduled_at->toDateTimeString() : null;
 
         $validator = Validator::make($request->all(), [
@@ -486,15 +502,34 @@ class CampaignController extends Controller
             'html_content' => ['required', 'string'],
             'template_id' => ['nullable', 'exists:newsletter_templates,id'],
             'send_type' => ['required', Rule::in(['immediate', 'scheduled', 'recurring'])],
-            // Add a small buffer to tolerate client/server clock skew
-            'scheduled_at' => ['required_if:send_type,scheduled,recurring', 'nullable', 'date', 'after:' . now()->addMinutes(2)],
+            // Add a small buffer to tolerate client/server clock skew. For recurring
+            // campaigns scheduled_at is the optional first send; it only has to be in
+            // the future when it changes (a running campaign keeps its past first send).
+            'scheduled_at' => [
+                'required_if:send_type,scheduled',
+                'nullable',
+                'date',
+                function ($attribute, $value, $fail) use ($request, $campaign) {
+                    if (!$value) {
+                        return;
+                    }
+                    $when = \Carbon\Carbon::parse($value, config('app.timezone'))->utc();
+                    $unchangedRecurring = $request->input('send_type') === 'recurring'
+                        && $campaign->scheduled_at
+                        && $when->equalTo($campaign->scheduled_at);
+                    if (!$unchangedRecurring && $when->lte(now()->addMinutes(2))) {
+                        $fail('The scheduled time must be at least 2 minutes in the future.');
+                    }
+                },
+            ],
             'recurring_config' => ['required_if:send_type,recurring', 'nullable', 'array'],
             'recurring_config.frequency' => ['required_if:send_type,recurring', 'string', 'in:daily,weekly,monthly,quarterly'],
             'recurring_config.days_of_week' => ['required_if:recurring_config.frequency,weekly', 'array', 'min:1'],
-            'recurring_config.days_of_week.*' => ['string', 'in:monday,tuesday,wednesday,thursday,friday,saturday,sunday'],
+            // Day numbers, 0 = Sunday ... 6 = Saturday (same as store() and the recurring scheduler)
+            'recurring_config.days_of_week.*' => ['integer', 'min:0', 'max:6'],
             'recurring_config.day_of_month' => ['required_if:recurring_config.frequency,monthly', 'integer', 'min:1', 'max:31'],
             'recurring_config.has_end_date' => ['sometimes', 'boolean'],
-            'recurring_config.end_date' => ['required_if:recurring_config.has_end_date,true', 'date', 'after:scheduled_at'],
+            'recurring_config.end_date' => ['required_if:recurring_config.has_end_date,true', 'nullable', 'date', 'after:today'],
             'recurring_config.occurrences' => ['nullable', 'integer', 'min:1'],
             // Require target_groups unless sending to all
             'target_groups' => ['required_without:send_to_all', 'array'],
@@ -511,7 +546,7 @@ class CampaignController extends Controller
             ],
             'send_to_all' => ['boolean'],
             'enable_tracking' => ['sometimes', 'boolean'],
-            'status' => ['sometimes', 'in:draft,scheduled,sending,sent,paused,cancelled'],
+            'status' => ['sometimes', 'in:draft,scheduled,sending,sent,active,paused,cancelled'],
         ]);
 
         if ($validator->fails()) {
@@ -536,23 +571,45 @@ class CampaignController extends Controller
 
             // Format recurring config
             if ($data['send_type'] === 'recurring') {
-                $data['recurring_config'] = [
+                $hasEndDate = (bool) ($data['recurring_config']['has_end_date'] ?? false);
+                $settings = [
                     'frequency' => $data['recurring_config']['frequency'],
-                    'days_of_week' => $data['recurring_config']['days_of_week'] ?? [],
+                    'days_of_week' => RecurringCampaignScheduler::normalizeDaysOfWeek($data['recurring_config']['days_of_week'] ?? []),
                     'day_of_month' => $data['recurring_config']['day_of_month'] ?? null,
-                    'has_end_date' => $data['recurring_config']['has_end_date'] ?? false,
-                    'end_date' => ($data['recurring_config']['has_end_date'] ?? false) ? $data['recurring_config']['end_date'] : null,
+                    'has_end_date' => $hasEndDate,
+                    'end_date' => $hasEndDate ? ($data['recurring_config']['end_date'] ?? null) : null,
                     'occurrences' => $data['recurring_config']['occurrences'] ?? null,
                 ];
 
-                if ($campaign->send_type !== 'recurring' || $campaign->recurring_config !== $data['recurring_config']) {
-                    $campaign->scheduledSends()->delete();
-                    ProcessRecurringCampaigns::dispatch($campaign);
+                // Keep scheduler bookkeeping across edits (occurrences already sent
+                // still count toward the limit). If the schedule itself changed,
+                // restart it from the new scheduled_at.
+                $existing = $wasRecurring ? ($campaign->recurring_config ?? []) : [];
+                $newFirstSend = !empty($data['scheduled_at'])
+                    ? \Carbon\Carbon::parse($data['scheduled_at'], config('app.timezone'))->utc()
+                    : null;
+                $recurringScheduleChanged = !$wasRecurring
+                    || array_intersect_key($existing, $settings) != $settings
+                    || ($newFirstSend && (!$campaign->scheduled_at || !$newFirstSend->equalTo($campaign->scheduled_at)));
+
+                $data['recurring_config'] = $settings + [
+                    'last_scheduled_at' => $existing['last_scheduled_at'] ?? null,
+                    'next_scheduled_at' => $recurringScheduleChanged ? null : ($existing['next_scheduled_at'] ?? null),
+                    'occurrences_sent' => (int) ($existing['occurrences_sent'] ?? 0),
+                ];
+
+                // 'active' is what the recurring scheduler picks up; the edit form
+                // sends 'scheduled' for recurring campaigns.
+                $data['status'] = $request->input('status') === 'draft' ? 'draft' : 'active';
+
+                if ($recurringScheduleChanged) {
+                    // Drop queued sends for the old schedule; keep delivery history
+                    $campaign->scheduledSends()->where('status', 'pending')->delete();
                 }
             } else {
                 $data['recurring_config'] = null;
-                if ($campaign->send_type === 'recurring') {
-                    $campaign->scheduledSends()->delete();
+                if ($wasRecurring) {
+                    $campaign->scheduledSends()->where('status', 'pending')->delete();
                 }
             }
 
@@ -597,6 +654,11 @@ class CampaignController extends Controller
 
             // Persist campaign
             $campaign->update($data);
+
+            // Dispatch after saving so the job reads the new schedule
+            if ($data['send_type'] === 'recurring' && $recurringScheduleChanged) {
+                ProcessRecurringCampaigns::dispatch($campaign);
+            }
 
             // Handle scheduled sends based on changes
             if ($data['send_type'] === 'scheduled') {
@@ -723,116 +785,92 @@ class CampaignController extends Controller
             return back()->with('error', 'No recipients selected for this campaign. Please select at least one group or enable "Send to All".');
         }
 
+        // Mark first: with a sync queue the job can finish (and mark the campaign
+        // sent) before dispatch() returns, and marking afterwards would undo that.
+        $campaign->markAsSending();
+
         // Dispatch the send job
         SendCampaign::dispatch($campaign);
-
-        $campaign->markAsSending();
 
         return back()->with('success', 'Campaign is being sent. Check the dashboard for progress.');
     }
 
-    public function sendDraft(Campaign $campaign)
+    /**
+     * "Send test": emails the saved draft to the given addresses only (default:
+     * the current user). The subject is marked [Test], tracking is off, and no
+     * Subscriber rows are created; the campaign stays a draft.
+     */
+    public function sendDraft(Request $request, Campaign $campaign)
     {
-        // Only allow sending drafts
         if ($campaign->status !== 'draft') {
-            return back()->with('error', 'Only draft campaigns can be sent as test drafts.');
+            return back()->with('error', 'Only draft campaigns can be sent as a test.');
         }
 
-        // Recalculate total recipients using current campaign configuration
-        // This ensures we have the latest count even if the campaign wasn't recently updated
-        $recipientCount = 0;
-        if (method_exists($campaign, 'getRecipientEmails')) {
-            $recipientCount = $campaign->getRecipientEmails()->count();
-        } else {
-            $recipientCount = $campaign->getRecipientsQuery()->count();
-        }
+        $validated = $request->validate([
+            'emails' => ['required', 'array', 'min:1', 'max:10'],
+            'emails.*' => ['required', 'email', 'max:255'],
+        ], [
+            'emails.required' => 'Enter at least one address to send the test to.',
+            'emails.max' => 'Send a test to 10 addresses or fewer.',
+            'emails.*.email' => '":input" is not a valid email address.',
+        ]);
 
-        // Update the campaign with the fresh recipient count
-        $campaign->update(['total_recipients' => $recipientCount]);
+        $emails = collect($validated['emails'])
+            ->map(fn ($e) => strtolower(trim($e)))
+            ->unique()
+            ->values();
 
-        if ($recipientCount === 0) {
-            return back()->with('error', 'No recipients selected for this campaign. Please select at least one group or enable "Send to All".');
-        }
-
-        // For test sends, we'll send synchronously and keep the campaign as draft throughout
-        // This avoids issues with queue workers not running
-        
-        try {
-            // Get recipient emails
-            $emails = method_exists($campaign, 'getRecipientEmails')
-                ? $campaign->getRecipientEmails()
-                : $campaign->getRecipientsQuery()->pluck('email')->unique();
-            
-            // Ensure we have Subscriber records for all emails
-            $existing = \App\Models\Newsletter\Subscriber::query()
-                ->whereIn('email', $emails)
-                ->get()
-                ->keyBy(fn($s) => strtolower($s->email));
-            
-            $recipients = collect();
-            foreach ($emails as $email) {
-                $key = strtolower($email);
-                $subscriber = $existing->get($key);
-                if (!$subscriber) {
-                    $subscriber = \App\Models\Newsletter\Subscriber::create([
-                        'email' => $key,
-                        'status' => 'active',
-                        'metadata' => ['source' => 'directory']
-                    ]);
-                }
-                $recipients->push($subscriber);
-            }
-            
-            // Send emails synchronously using the mailer directly
-            $successCount = 0;
-            $failCount = 0;
-            
-            foreach ($recipients as $recipient) {
-                try {
-                    $mail = new \App\Mail\NewsletterMail($campaign, $recipient);
-                    \Mail::mailer('campus_smtp')->to($recipient->email)->send($mail);
-                    $successCount++;
-                } catch (\Exception $e) {
-                    \Log::error('Failed to send test email', [
-                        'campaign_id' => $campaign->id,
-                        'recipient_email' => $recipient->email,
-                        'error' => $e->getMessage()
-                    ]);
-                    $failCount++;
-                }
-            }
-            
-            \Log::info('Test send completed', [
-                'campaign_id' => $campaign->id,
-                'success_count' => $successCount,
-                'fail_count' => $failCount
+        $sent = 0;
+        $failed = [];
+        foreach ($emails as $email) {
+            // Unsaved recipient: personalization falls back to the email; the
+            // unsubscribe / preferences links in a test go nowhere useful.
+            $existing = \App\Models\Newsletter\Subscriber::where('email', $email)->first();
+            $recipient = $existing ?: (new \App\Models\Newsletter\Subscriber())->forceFill([
+                'email' => $email,
+                'status' => 'active',
             ]);
-            
-            // Campaign remains as 'draft' throughout
-            $message = "Test send completed: {$successCount} sent successfully";
-            if ($failCount > 0) {
-                $message .= ", {$failCount} failed (check logs)";
+            if (!$recipient->unsubscribe_token) {
+                $recipient->unsubscribe_token = 'test-' . \Illuminate\Support\Str::random(24);
             }
-            $message .= ". Campaign remains as draft.";
-            
-            return back()->with('success', $message);
-            
-        } catch (\Exception $e) {
-            \Log::error('Test send failed', [
-                'campaign_id' => $campaign->id,
-                'error' => $e->getMessage()
-            ]);
-            
-            return back()->with('error', 'Test send failed: ' . $e->getMessage());
+
+            try {
+                \Mail::mailer('campus_smtp')->to($email)->send(new \App\Mail\NewsletterMail($campaign, $recipient, true));
+                $sent++;
+            } catch (\Exception $e) {
+                \Log::error('Failed to send test email', [
+                    'campaign_id' => $campaign->id,
+                    'recipient_email' => $email,
+                    'error' => $e->getMessage(),
+                ]);
+                $failed[] = $email;
+            }
         }
+
+        \Log::info('Test send completed', ['campaign_id' => $campaign->id, 'sent' => $sent, 'failed' => count($failed)]);
+
+        if ($sent === 0) {
+            return back()->with('error', 'The test email could not be sent. Check the mail settings and logs.');
+        }
+
+        $message = $sent === 1 ? "Test email sent to {$emails->first()}." : "Test email sent to {$sent} addresses.";
+        if ($failed) {
+            $message .= ' Failed: ' . implode(', ', $failed) . '.';
+        }
+
+        return back()->with($failed ? 'warning' : 'success', $message);
     }
 
     public function pause(Campaign $campaign)
     {
-        if ($campaign->status !== 'sending') {
-            return back()->with('error', 'Can only pause campaigns that are currently being sent.');
+        $isActiveRecurring = $campaign->send_type === 'recurring' && $campaign->status === 'active';
+
+        if ($campaign->status !== 'sending' && !$isActiveRecurring) {
+            return back()->with('error', 'Can only pause campaigns that are being sent or recurring campaigns that are active.');
         }
 
+        // A paused recurring campaign queues no new occurrences; sends already
+        // queued are skipped by SendEmailToSubscriber while it is paused.
         $campaign->update(['status' => 'paused']);
 
         return back()->with('success', 'Campaign paused successfully.');
@@ -844,7 +882,9 @@ class CampaignController extends Controller
             return back()->with('error', 'Can only resume paused campaigns.');
         }
 
-        $campaign->update(['status' => 'sending']);
+        // Recurring campaigns go back to 'active' so the scheduler picks them up;
+        // occurrences missed while paused are skipped, not sent in a burst.
+        $campaign->update(['status' => $campaign->send_type === 'recurring' ? 'active' : 'sending']);
 
         // Kick the processor to continue pending sends
         \App\Jobs\ProcessScheduledSends::dispatch();
@@ -854,7 +894,7 @@ class CampaignController extends Controller
 
     public function cancel(Campaign $campaign)
     {
-        if (!in_array($campaign->status, ['scheduled', 'sending', 'paused'])) {
+        if (!in_array($campaign->status, ['scheduled', 'sending', 'active', 'paused'])) {
             return back()->with('error', 'Cannot cancel this campaign.');
         }
 
@@ -877,6 +917,12 @@ class CampaignController extends Controller
         $newCampaign->sent_at = null;
         $newCampaign->sent_count = 0;
         $newCampaign->failed_count = 0;
+        // Don't carry over send state: the source's archived flag would hide the
+        // copy from the campaign list, and its metadata holds the last send error
+        // and the is_test_send flag.
+        $newCampaign->time_capsule = false;
+        $newCampaign->metadata = null;
+        $newCampaign->last_error = null;
         $newCampaign->created_by = auth()->id();
         $newCampaign->save();
 
@@ -1111,10 +1157,16 @@ class CampaignController extends Controller
             '/href=("|\')([^"\']+)(\1)/i',
             function ($m) {
                 $quote = $m[1];
-                $url = $m[2] ?? '';
+                // Attribute text is entity-encoded (`&amp;t=`); decode before parsing.
+                $url = html_entity_decode($m[2] ?? '', ENT_QUOTES | ENT_HTML5, 'UTF-8');
                 if ($url === '' || !preg_match('#/newsletter/(public/)?track-click/#i', $url)) {
                     return $m[0];
                 }
+                // Re-escape the restored destination for the attribute. Links tracked
+                // before the decode fix carry `&amp;` inside the payload, so decode first.
+                $restore = static fn (string $orig) => 'href=' . $quote
+                    . htmlspecialchars(html_entity_decode($orig, ENT_QUOTES | ENT_HTML5, 'UTF-8'), ENT_QUOTES, 'UTF-8')
+                    . $quote;
                 try {
                     $parsed = parse_url($url);
                     // New format: base64 destination is carried in the ?u= query param.
@@ -1128,7 +1180,7 @@ class CampaignController extends Controller
                             if ($pad) { $b64 .= str_repeat('=', 4 - $pad); }
                             $orig = base64_decode($b64, true);
                             if ($orig && preg_match('#^https?://#i', $orig)) {
-                                return 'href=' . $quote . $orig . $quote;
+                                return $restore($orig);
                             }
                             // u present but not a valid http(s) destination
                             return 'href=' . $quote . '#' . $quote;
@@ -1148,7 +1200,7 @@ class CampaignController extends Controller
                         if ($pad) { $b64 .= str_repeat('=', 4 - $pad); }
                         $orig = base64_decode($b64, true);
                         if ($orig && preg_match('#^https?://#i', $orig)) {
-                            return 'href=' . $quote . $orig . $quote;
+                            return $restore($orig);
                         }
                     }
                 } catch (\Throwable $e) {

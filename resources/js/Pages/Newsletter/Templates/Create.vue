@@ -45,18 +45,20 @@ function toggleHtmlView() {
   <Head title="Create Template" />
   <AuthenticatedLayout>
     <template #header>
-      <div class="flex items-center justify-between">
-        <div>
-          <h2 class="font-semibold text-xl text-gray-800 dark:text-gray-200 leading-tight">
-            Create Email Template
-          </h2>
-          <p class="mt-1 text-sm text-gray-600 dark:text-gray-400">
-            Define the name and content for your reusable template
-          </p>
+      <div class="max-w-7xl mx-auto sm:px-6 lg:px-8">
+        <div class="flex items-center justify-between">
+          <div>
+            <h2 class="font-semibold text-xl text-gray-800 dark:text-gray-200 leading-tight">
+              Create Email Template
+            </h2>
+            <p class="mt-1 text-sm text-gray-600 dark:text-gray-400">
+              Define the name and content for your reusable template
+            </p>
+          </div>
+          <Link :href="route('newsletter.templates.index')" class="text-sm text-gray-600 dark:text-gray-300 hover:underline">
+            Back to Templates
+          </Link>
         </div>
-        <Link :href="route('newsletter.templates.index')" class="text-sm text-gray-600 dark:text-gray-300 hover:underline">
-          Back to Templates
-        </Link>
       </div>
     </template>
 

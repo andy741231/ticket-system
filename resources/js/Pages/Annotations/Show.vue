@@ -3,6 +3,7 @@ import { Head, router, usePage } from '@inertiajs/vue3';
 import { ref, onMounted, computed } from 'vue';
 import AnnotationCanvas from '@/Components/Annotation/AnnotationCanvas.vue';
 import ExternalUserLoginModal from '@/Components/Annotation/ExternalUserLoginModal.vue';
+import { alertDialog } from '@/Utils/dialog';
 
 const props = defineProps({
     image: {
@@ -187,7 +188,7 @@ const createAnnotation = async (annotationData) => {
         if (error.response?.data?.message === 'Authentication required. Please verify your email.') {
             showLoginModal.value = true;
         } else {
-            alert('Failed to create annotation: ' + (error.response?.data?.message || error.message || 'Unknown error'));
+            await alertDialog('Failed to create annotation: ' + (error.response?.data?.message || error.message || 'Unknown error'), { variant: 'error', title: "Couldn't create annotation" });
         }
     }
 };
@@ -219,7 +220,7 @@ const updateAnnotation = async (annotation) => {
         }
     } catch (error) {
         console.error('Error updating annotation:', error);
-        alert('Failed to update annotation: ' + (error.response?.data?.message || error.message || 'Unknown error'));
+        await alertDialog('Failed to update annotation: ' + (error.response?.data?.message || error.message || 'Unknown error'), { variant: 'error', title: "Couldn't update annotation" });
     }
 };
 
@@ -243,7 +244,7 @@ const deleteAnnotation = async (annotation) => {
         comments.value = comments.value.filter(c => c.annotation_id !== annotation.id);
     } catch (error) {
         console.error('Error deleting annotation:', error);
-        alert('Failed to delete annotation: ' + (error.response?.data?.message || error.message || 'Unknown error'));
+        await alertDialog('Failed to delete annotation: ' + (error.response?.data?.message || error.message || 'Unknown error'), { variant: 'error', title: "Couldn't delete annotation" });
     }
 };
 
@@ -339,7 +340,7 @@ const addComment = async (commentData) => {
         if (error.response?.data?.message === 'Authentication required. Please verify your email.') {
             showLoginModal.value = true;
         } else {
-            alert('Failed to add comment: ' + (error.response?.data?.message || error.message || 'Unknown error'));
+            await alertDialog('Failed to add comment: ' + (error.response?.data?.message || error.message || 'Unknown error'), { variant: 'error', title: "Couldn't add comment" });
         }
     }
 };
@@ -374,7 +375,7 @@ const updateComment = async (comment) => {
         }
     } catch (error) {
         console.error('Error updating comment:', error);
-        alert('Failed to update comment: ' + (error.response?.data?.message || error.message || 'Unknown error'));
+        await alertDialog('Failed to update comment: ' + (error.response?.data?.message || error.message || 'Unknown error'), { variant: 'error', title: "Couldn't update comment" });
     }
 };
 
@@ -408,7 +409,7 @@ const deleteComment = async (comment) => {
         }
     } catch (error) {
         console.error('Error deleting comment:', error);
-        alert('Failed to delete comment: ' + (error.response?.data?.message || error.message || 'Unknown error'));
+        await alertDialog('Failed to delete comment: ' + (error.response?.data?.message || error.message || 'Unknown error'), { variant: 'error', title: "Couldn't delete comment" });
     }
 };
 
@@ -499,7 +500,7 @@ const togglePublicAccess = async () => {
         props.image.public_access_level = response.data.data.public_access_level;
     } catch (error) {
         console.error('Error toggling public access:', error);
-        alert('Failed to update public access: ' + (error.response?.data?.message || error.message || 'Unknown error'));
+        await alertDialog('Failed to update public access: ' + (error.response?.data?.message || error.message || 'Unknown error'), { variant: 'error', title: "Couldn't update public access" });
     }
 };
 

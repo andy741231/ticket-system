@@ -1,4 +1,5 @@
 <script setup>
+import { ref } from 'vue';
 import EmailBuilder from '@/Components/Newsletter/EmailBuilder.vue';
 
 const props = defineProps({
@@ -12,6 +13,13 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['update:modelValue', 'update:html-content', 'template-selected']);
+
+// Pass the builder's API through so pages holding a ref to this section can use it
+const builder = ref(null);
+defineExpose({
+  getHtml: () => builder.value?.getHtml?.(),
+  getDefaultEmailStructure: () => builder.value?.getDefaultEmailStructure?.(),
+});
 </script>
 
 <template>
@@ -22,6 +30,7 @@ const emit = defineEmits(['update:modelValue', 'update:html-content', 'template-
     </div>
     <div class="p-6">
       <EmailBuilder
+        ref="builder"
         :model-value="modelValue"
         :templates="templates"
         :initial-html="initialHtml"

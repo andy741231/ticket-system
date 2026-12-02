@@ -11,6 +11,12 @@ return new class extends Migration
      */
     public function up(): void
     {
+        // newsletter_scheduled_sends is already created by an earlier migration on fresh installs;
+        // this duplicate only creates it where that one didn't run.
+        if (Schema::hasTable('newsletter_scheduled_sends')) {
+            return;
+        }
+
         Schema::create('newsletter_scheduled_sends', function (Blueprint $table) {
             $table->id();
             $table->foreignId('campaign_id')->constrained('newsletter_campaigns')->onDelete('cascade');
@@ -34,6 +40,7 @@ return new class extends Migration
      */
     public function down(): void
     {
-        Schema::dropIfExists('newsletter_scheduled_sends');
+        // No-op: rolling this back must not drop newsletter_scheduled_sends, which the earlier
+        // migration (or this one's guard) leaves in place.
     }
 };

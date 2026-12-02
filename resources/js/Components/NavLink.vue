@@ -20,7 +20,8 @@ const classes = computed(() =>
 </script>
 
 <template>
-    <Link :href="href" :class="classes">
+    <!-- Visible keyboard focus on every sidebar link (same ring as the menu toggles) -->
+    <Link :href="href" :class="[classes, 'focus:outline-none focus-visible:ring-2 focus-visible:ring-uh-red focus-visible:ring-offset-1 dark:focus-visible:ring-offset-gray-800']">
         <slot />
     </Link>
 </template>

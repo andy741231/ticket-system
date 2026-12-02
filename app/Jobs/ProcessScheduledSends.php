@@ -62,14 +62,18 @@ class ProcessScheduledSends implements ShouldQueue
     public function handle()
     {
         $processed = 0;
-        $now = now();
+        // scheduled_at is stored in UTC while APP_TIMEZONE is local, so compare in
+        // UTC (as campaigns:process-scheduled-sends does) or due sends look future.
+        $now = now()->utc();
 
         // Process scheduled sends in batches to avoid memory issues
         ScheduledSend::with(['campaign', 'subscriber'])
             ->where('status', ScheduledSend::STATUS_PENDING)
             ->where('scheduled_at', '<=', $now)
             ->whereHas('campaign', function($q) {
-                $q->where('status', 'sending');
+                $q->where('status', 'sending')
+                    // Recurring campaigns stay 'active' between occurrences
+                    ->orWhere(fn ($r) => $r->where('send_type', 'recurring')->where('status', 'active'));
             })
             ->orderBy('scheduled_at')
             ->limit($this->limit)
@@ -131,10 +135,7 @@ class ProcessScheduledSends implements ShouldQueue
                     }
                 } else {
                     // If no sends were processed at all, mark as draft with error
-                    $campaign->update([
-                        'status' => 'draft',
-                        'error_message' => 'No scheduled sends were created for this campaign',
-                    ]);
+                    $campaign->markAsDraft('No scheduled sends were created for this campaign');
                     
                     Log::warning("Reset stuck campaign to draft status", [
                         'campaign_id' => $campaign->id,

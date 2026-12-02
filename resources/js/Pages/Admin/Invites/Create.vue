@@ -60,9 +60,11 @@ const submit = () => {
         <Head title="Send Invitation" />
 
         <template #header>
-            <h2 class="font-semibold text-xl text-gray-800 leading-tight">
-                Send Invitation
-            </h2>
+          <div class="max-w-4xl mx-auto sm:px-6 lg:px-8">
+              <h2 class="font-semibold text-xl text-gray-800 leading-tight">
+                  Send Invitation
+              </h2>
+          </div>
         </template>
 
         <div class="py-6">

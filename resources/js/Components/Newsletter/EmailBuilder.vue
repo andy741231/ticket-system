@@ -12,6 +12,7 @@ import ColorPicker from '@/Components/Newsletter/ColorPicker.vue';
 import VueCropper from 'vue-cropperjs';
 import 'cropperjs/dist/cropper.css';
 import axios from 'axios';
+import { confirmDialog, promptDialog, toast } from '@/Utils/dialog';
 
 // FontAwesome icons
 import { library } from '@fortawesome/fontawesome-svg-core';
@@ -37,9 +38,24 @@ import {
   faRulerHorizontal,
   faInbox,
   faList,
+  faRotateLeft,
+  faRotateRight,
+  faUpload,
+  faCrop,
+  faCheck,
+  faWindowMaximize,
+  faGripVertical,
+  faDesktop,
+  faMobileScreen,
+  faWandMagicSparkles,
 } from '@fortawesome/free-solid-svg-icons';
 
 library.add(
+  faRotateLeft,
+  faRotateRight,
+  faUpload,
+  faCrop,
+  faCheck,
   faPen,
   faCopy,
   faTrash,
@@ -61,6 +77,11 @@ library.add(
   faRulerHorizontal,
   faInbox,
   faList,
+  faWindowMaximize,
+  faGripVertical,
+  faDesktop,
+  faMobileScreen,
+  faWandMagicSparkles,
 );
 
 const props = defineProps({
@@ -133,6 +154,13 @@ function safeParseJson(val) {
   }
 
 // Prevent navigation for header logo links inside the canvas while editing
+// Links in the email never navigate from the editor (a click selects or edits
+// the block instead). Bubble phase, so block click handlers still run.
+function preventCanvasLinkNavigation(event) {
+  const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null;
+  if (anchor && event.currentTarget.contains(anchor)) event.preventDefault();
+}
+
 function handleCanvasClick(event, block) {
   try {
     if (!block || block.type !== 'header') return;
@@ -150,13 +178,65 @@ function handleCanvasClick(event, block) {
   }
 }
 
+// Older button blocks stored the button's colour as blockBackground, which the
+// renderer now uses for the whole row behind the button: any edit turned that
+// row into a coloured bar. Move it to buttonBackground (the HTML is unchanged).
+function normalizeButtonData(data) {
+  if (!data || data.buttonBackground || !data.blockBackground) return data;
+  const { blockBackground, ...rest } = data;
+  return { ...rest, buttonBackground: blockBackground };
+}
+function normalizeLegacyBlock(block) {
+  if (!block || typeof block !== 'object') return block;
+  if (block.type === 'button') return { ...block, data: normalizeButtonData(block.data || {}) };
+  if (block.type === 'columns' && Array.isArray(block.data?.columns)) {
+    const { cols, rows } = gridShape(block.data);
+    return { ...block, data: { ...block.data, cols, rowCount: rows, columns: block.data.columns.map((c) => ({ ...c, items: Array.isArray(c?.items) ? c.items.map(normalizeLegacyBlock) : c?.items })) } };
+  }
+  if (block.type === 'tablelist') return tableListToColumns(block);
+  return block;
+}
+
+// Settings that make a Columns block look like the old Table List
+const TABLE_LIST_LOOK = { rowLines: true, stackOnMobile: false, align: 'left', valign: 'middle' };
+
+// Old Table List block -> Columns block (2 columns, rows with lines). Its saved
+// HTML (`content`) is kept as-is, so sent / scheduled emails don't change until
+// the block is edited.
+function tableListToColumns(block) {
+  const d = block.data || {};
+  const rowCount = Math.max(1, Number(d.rowCount) || 3);
+  const src = Array.isArray(d.rows) ? d.rows : [];
+  const columns = Array.from({ length: rowCount * 2 }, (_, i) => ({
+    items: (Array.isArray(src[i]?.items) ? src[i].items : []).map(normalizeLegacyBlock),
+  }));
+  const w1 = d.col1Width || '50%';
+  const w2 = d.col2Width || '50%';
+  const { rows, col1Width, col2Width, maxHeight, gap, ...rest } = d;
+  return {
+    ...block,
+    type: 'columns',
+    data: {
+      ...rest,
+      ...TABLE_LIST_LOOK,
+      cols: 2,
+      rowCount,
+      columns,
+      gap: '20px',
+      ratio: '50-50',
+      padding: d.padding || '10px 35px',
+      ...(w1 === '50%' && w2 === '50%' ? {} : { widths: [w1, w2] }),
+    },
+  };
+}
+
 function applyStructure(struct) {
   if (!struct) return false;
   // Support both { blocks: [...] } and legacy plain array of blocks
   const blocksIn = Array.isArray(struct) ? struct : (Array.isArray(struct.blocks) ? struct.blocks : null);
   if (!Array.isArray(blocksIn) || blocksIn.length === 0) return false;
   isApplying.value = true;
-  emailBlocks.value = blocksIn.map((b) => {
+  emailBlocks.value = blocksIn.map(normalizeLegacyBlock).map((b) => {
     const id = b.id || generateBlockId();
     const type = b.type || 'text';
     const data = b.data || {};
@@ -166,7 +246,7 @@ function applyStructure(struct) {
   // Ensure only one footer and position it at the end
   dedupeAndNormalizeFooter();
   const changed = normalizeAllPaddings();
-  isApplying.value = false;
+  isApplying.value = false; markBaseline();
   if (changed) {
     updateContent();
   }
@@ -177,7 +257,10 @@ const emit = defineEmits(['update:modelValue', 'update:html-content', 'toggle-ht
 
 // Export the default structure function for external use
 defineExpose({
-  getDefaultEmailStructure
+  getDefaultEmailStructure,
+  // Current email HTML. html-content is only emitted after an edit, so pages
+  // read this at submit time when the starting content was never touched.
+  getHtml: () => finalHtmlContent.value,
 });
 // Guard to prevent recursive update loops when applying external props
 const isApplying = ref(false);
@@ -195,6 +278,9 @@ const activePanel = ref('blocks'); // 'blocks' | 'templates' | 'settings'
 const selectedBlockId = ref(null);
 const draggedBlock = ref(null);
 const dragOverIndex = ref(null);
+// Id of an existing block being dragged by its handle to a new position
+const movingBlockId = ref(null);
+const isDraggingBlock = computed(() => !!(draggedBlock.value || movingBlockId.value));
 const columnDragOverIndex = ref(null);
 const canvasColumnHover = ref({ blockId: null, colIdx: null });
 const editingBlock = ref(null);
@@ -204,6 +290,38 @@ const imageCropper = ref(null);
 const imageCropSrc = ref(null);
 const originalImageFile = ref(null);
 const imageFullWidth = ref(false);
+// Image details (alt text, link, alignment, width) and paste-a-URL
+const imageAlt = ref('');
+const imageLink = ref('');
+const imageAlign = ref('center');
+const imageWidthPct = ref(100);
+const imageUrlInput = ref('');
+const imageDragOver = ref(false);
+const imageSaving = ref(false);
+const imageError = ref('');
+const IMAGE_WIDTHS = [25, 50, 75, 100];
+
+function loadImageSettings(data = {}) {
+  // The old default alt text was a placeholder, not a description
+  imageAlt.value = data?.alt && data.alt !== 'Image description' ? data.alt : '';
+  imageLink.value = data?.link || '';
+  imageAlign.value = data?.align || 'center';
+  const pct = parseInt(String(data?.width || '100').replace('%', ''), 10);
+  imageWidthPct.value = IMAGE_WIDTHS.includes(pct) ? pct : 100;
+  imageUrlInput.value = '';
+  imageError.value = '';
+}
+
+function imageSettingsData() {
+  return {
+    alt: imageAlt.value.trim(),
+    link: imageLink.value.trim(),
+    align: imageAlign.value,
+    width: `${imageWidthPct.value}%`,
+    height: 'auto',
+    fullWidth: imageFullWidth.value,
+  };
+}
 const imageCropModified = ref(false);
 const enableCropTool = ref(false);
 const cropPreviewSrc = ref(null);
@@ -219,13 +337,6 @@ const nestedDragging = ref(null); // { blockId, colIdx, index }
 const nestedDragOver = ref(null); // { blockId, colIdx, index }
 
 // Table list editor state
-const showTableListEditor = ref(false);
-const tableListRowCount = ref(3);
-const tableListGap = ref('10px');
-const tableListMaxHeight = ref('60px');
-const tableListCol1Width = ref('50%');
-const tableListCol2Width = ref('50%');
-const tableListContent = ref([]); // array of row content
 const lastDroppedByBlock = ref({}); // { [blockId]: { colIdx, itemIndex } }
 // Temporary model for the heading editor modal
 const textModalContent = ref('');
@@ -278,10 +389,6 @@ const columnGap = ref('20px');
 const columnsContent = ref([]); // array of strings
 
 // Table list nested state
-const tableListDragging = ref(null); // { blockId, rowIdx }
-const tableListDragOver = ref(null); // { blockId, rowIdx }
-const canvasTableListHover = ref({ blockId: null, rowIdx: null });
-const editingTableListNested = ref(null); // { blockId, rowIdx, itemIndex }
 
 // Email structure and content
 const emailBlocks = ref([
@@ -355,7 +462,7 @@ const emailBlocks = ref([
         { text: 'Update preferences', url: '{{preferences_url}}' },
         { text: 'View in browser', url: '{{browser_url}}' }
       ],
-      copyright: '2025 UH Population Health. All rights reserved.',
+      copyright: '{{ current_year }} UH Population Health. All rights reserved.',
       textColor: '#ffffff',
       blockBackground: '#c8102e'
     },
@@ -366,7 +473,7 @@ const emailBlocks = ref([
         { text: 'Update preferences', url: '{{preferences_url}}' },
         { text: 'View in browser', url: '{{browser_url}}' }
       ],
-      copyright: '2025 UH Population Health. All rights reserved.',
+      copyright: '{{ current_year }} UH Population Health. All rights reserved.',
       textColor: '#ffffff',
       blockBackground: '#c8102e'
     }),
@@ -385,17 +492,25 @@ const jsonContent = computed(() => {
 
 // Draggable Block Types with improved FontAwesome icons
 const blockTypes = [
-  { type: 'header', label: 'Header', icon: ['fas', 'inbox'] },
-  { type: 'heading', label: 'Heading', icon: ['fas', 'heading'] },
-  { type: 'text', label: 'Text', icon: ['fas', 'align-left'] },
-  { type: 'image', label: 'Image', icon: ['fas', 'image'] },
-  { type: 'button', label: 'Button', icon: ['fas', 'square'] },
-  { type: 'columns', label: 'Columns', icon: ['fas', 'table-columns'] },
-  { type: 'tablelist', label: 'Table List', icon: ['fas', 'list'] },
-  { type: 'divider', label: 'Divider', icon: ['fas', 'minus'] },
-  { type: 'spacer', label: 'Spacer', icon: ['fas', 'ruler-horizontal'] },
-  { type: 'footer', label: 'Footer', icon: ['fas', 'flag'] },
+  { type: 'heading', label: 'Heading', icon: ['fas', 'heading'], group: 'Content', description: 'Section title' },
+  { type: 'text', label: 'Text', icon: ['fas', 'align-left'], group: 'Content', description: 'Paragraphs, lists, links' },
+  { type: 'image', label: 'Image', icon: ['fas', 'image'], group: 'Content', description: 'Photo or graphic' },
+  { type: 'button', label: 'Button', icon: ['fas', 'square'], group: 'Content', description: 'Call-to-action link' },
+  { type: 'header', label: 'Header', icon: ['fas', 'window-maximize'], group: 'Layout', description: 'Logo and newsletter title' },
+  { type: 'columns', label: 'Columns', icon: ['fas', 'table-columns'], group: 'Layout', description: 'Up to 3 columns, any number of rows' },
+  { type: 'tablelist', label: 'Table List', icon: ['fas', 'list'], group: 'Layout', description: 'Rows with lines between them' },
+  { type: 'divider', label: 'Divider', icon: ['fas', 'minus'], group: 'Layout', description: 'Horizontal line' },
+  { type: 'spacer', label: 'Spacer', icon: ['fas', 'ruler-horizontal'], group: 'Layout', description: 'Empty vertical space' },
+  { type: 'footer', label: 'Footer', icon: ['fas', 'flag'], group: 'Layout', description: 'Unsubscribe links, copyright' },
 ];
+const blockGroups = ['Content', 'Layout'].map((name) => ({ name, items: blockTypes.filter((t) => t.group === name) }));
+
+// Email width in px. One setting drives the email container, the Outlook table,
+// image resizing and the mobile breakpoint. 600-640px fits Outlook's reading pane
+// and most webmail panes without sideways scrolling; 700px is the practical upper
+// limit. If you change it, also change the canvas width (max-w-[…] = width + 60px)
+// and the drop-cap breakpoints in this file's <style> and emails/newsletter.blade.php.
+const EMAIL_WIDTH = 700;
 
 // Computed properties for email structure
 const emailStructure = computed(() => {
@@ -403,7 +518,7 @@ const emailStructure = computed(() => {
     blocks: emailBlocks.value,
     settings: {
       backgroundColor: '#f4f4f4',
-      contentWidth: '600px',
+      contentWidth: `${EMAIL_WIDTH}px`,
       fontFamily: "'Source Sans 3', Roboto, Helvetica, Arial, sans-serif",
     },
   };
@@ -411,12 +526,16 @@ const emailStructure = computed(() => {
 
 // Derived max output width for images to match newsletter content area
 const imageMaxWidth = computed(() => {
-  const cw = emailStructure.value?.settings?.contentWidth || '600px';
+  const cw = emailStructure.value?.settings?.contentWidth || `${EMAIL_WIDTH}px`;
   const n = parseInt(String(cw).replace('px', ''), 10);
-  return Number.isFinite(n) && n > 0 ? n : 600;
+  return Number.isFinite(n) && n > 0 ? n : EMAIL_WIDTH;
 });
 
-const finalHtmlContent = computed(() => {
+const finalHtmlContent = computed(() => buildEmailDocument());
+
+// The email's full HTML. With markers, each block starts with <!-- block:ID -->
+// (Source dialog only) so edited HTML can be matched back to its block.
+function buildEmailDocument(markers = false) {
   // Add "View in browser" link at the top - outside newsletter container
   const viewInBrowserLink = '<div style="text-align: center; padding: 10px 20px; font-size: 12px; color: #666; font-family: Arial, sans-serif;">' +
                             '<a href="{{browser_url}}" style="color: #007bff; text-decoration: underline;">View in browser</a>' +
@@ -461,26 +580,172 @@ const finalHtmlContent = computed(() => {
         p.has-dropcap {
           overflow: hidden;
         }
+        /* Columns blocks with "stack on mobile": narrower than the email itself */
+        @media only screen and (max-width: ${EMAIL_WIDTH}px) {
+          .nl-col { display: block !important; width: 100% !important; padding-left: 0 !important; padding-right: 0 !important; }
+        }
       </style>
     </head>
     <body>
       ${viewInBrowserLink}
-      <div class="newsletter-container">
-        ${emailBlocks.value.map(block => block.content).join('')}
+      <!--[if mso]>
+      <table role="presentation" width="${EMAIL_WIDTH}" align="center" cellpadding="0" cellspacing="0" border="0" style="width:${EMAIL_WIDTH}px;"><tr><td>
+      <![endif]-->
+      <div class="newsletter-container" style="max-width: ${EMAIL_WIDTH}px; margin: 0 auto;">
+        ${emailBlocks.value.map(block => (markers ? `\n<!-- block:${block.id} -->\n` : '') + block.content).join('')}
       </div>
+      <!--[if mso]>
+      </td></tr></table>
+      <![endif]-->
     </body>
     </html>
   `;
-});
+}
 
-// Preview-only HTML (no full document wrapper)
-const previewInnerHtml = computed(() => {
-  // Add "View in browser" link at the top for preview as well - outside newsletter container
-  const viewInBrowserLink = '<div style="text-align: center; padding: 10px 20px; font-size: 12px; color: #666; font-family: Arial, sans-serif;">' +
-                            '<a href="{{browser_url}}" style="color: #007bff; text-decoration: underline;">View in browser</a>' +
-                            '</div>';
-  return viewInBrowserLink + emailBlocks.value.map(block => block.content).join('');
+// Display only: show {{ current_date }} / {{ current_year }} the way they will
+// be sent. The stored HTML keeps the tokens; the server fills them in at send
+// time (NewsletterHtmlFormatter::fillDateTokens, format "F j, Y").
+const DATE_TOKEN_RE = /(?:\{\{|&#123;&#123;)\s*(current_date|current_year)\s*(?:\}\}|&#125;&#125;)/gi;
+function renderDateTokens(html) {
+  if (!html || !/current_(date|year)/i.test(html)) return html;
+  const now = new Date();
+  const values = {
+    current_date: now.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }),
+    current_year: String(now.getFullYear()),
+  };
+  return html.replace(DATE_TOKEN_RE, (_, token) => values[token.toLowerCase()]);
+}
+
+// Full email document for the preview frame. A real document (not v-html) so
+// the email's own stylesheet and @media rules apply, e.g. stacked columns on mobile.
+const previewDocument = computed(() =>
+  renderDateTokens(finalHtmlContent.value)
+    // Links open in a new tab instead of navigating the frame
+    .replace(/<head>/i, '<head><base target="_blank">')
+);
+const previewFrameRef = ref(null);
+const previewFrameHeight = ref(600);
+let previewResizeObserver = null;
+function fitPreviewFrame() {
+  const frame = previewFrameRef.value;
+  const body = frame?.contentDocument?.body;
+  if (!body) return;
+  previewFrameHeight.value = Math.max(200, Math.ceil(body.getBoundingClientRect().height) + 4);
+}
+function onPreviewFrameLoad() {
+  fitPreviewFrame();
+  previewResizeObserver?.disconnect();
+  const body = previewFrameRef.value?.contentDocument?.body;
+  if (body && typeof ResizeObserver !== 'undefined') {
+    previewResizeObserver = new ResizeObserver(() => fitPreviewFrame());
+    previewResizeObserver.observe(body);
+  }
+}
+
+// ---- Source editor: syntax highlighting and formatting ----
+const escapeSource = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const hl = (cls, text) => `<span class="${cls}">${escapeSource(text)}</span>`;
+
+// Runs `re` over `str`, rendering matches with `fn` and escaping the gaps.
+function mapMatches(str, re, fn) {
+  let out = '';
+  let last = 0;
+  for (const m of str.matchAll(re)) {
+    out += escapeSource(str.slice(last, m.index));
+    out += fn(m);
+    last = m.index + m[0].length;
+  }
+  return out + escapeSource(str.slice(last));
+}
+
+function highlightTag(tag) {
+  const m = tag.match(/^(<\/?!?)([^\s>/]*)([\s\S]*?)(\/?>)?$/);
+  if (!m) return escapeSource(tag);
+  const attrs = mapMatches(m[3], /([^\s=/"']+)(?:(\s*=\s*)("[^"]*"?|'[^']*'?|[^\s"'>]+))?/g, (a) =>
+    hl('hl-attr', a[1]) + (a[2] ? escapeSource(a[2]) + hl('hl-value', a[3] || '') : ''));
+  return hl('hl-punct', m[1]) + hl('hl-tag', m[2]) + attrs + (m[4] ? hl('hl-punct', m[4]) : '');
+}
+
+function highlightHtml(src) {
+  const out = mapMatches(src || '', /<!--[\s\S]*?(?:-->|$)|<\/?!?[A-Za-z][^>]*>?|\{\{[\s\S]*?\}\}/g, (m) => {
+    const t = m[0];
+    if (t.startsWith('<!--')) return hl('hl-comment', t);
+    if (t.startsWith('{{')) return hl('hl-token', t);
+    return highlightTag(t);
+  });
+  // A trailing newline in a textarea still takes a line; keep the overlay the same height
+  return out + '\n';
+}
+const highlightedSource = computed(() => highlightHtml(sourceContent.value));
+const sourceStats = computed(() => {
+  const text = sourceContent.value || '';
+  const lines = text ? text.split('\n').length : 0;
+  const kb = new Blob([text]).size / 1024;
+  return `${lines} line${lines === 1 ? '' : 's'} · ${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`;
 });
+const sourceHighlightRef = ref(null);
+function syncSourceScroll(event) {
+  if (!sourceHighlightRef.value) return;
+  sourceHighlightRef.value.scrollTop = event.target.scrollTop;
+  sourceHighlightRef.value.scrollLeft = event.target.scrollLeft;
+}
+
+const INLINE_TAGS = new Set(['title', 'a', 'abbr', 'b', 'br', 'code', 'em', 'font', 'i', 'img', 'small', 'span', 'strong', 'sub', 'sup', 'u', 's', 'strike', 'mark']);
+const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
+const RAW_TAGS = new Set(['style', 'script', 'pre', 'textarea']);
+
+// Puts each block-level tag on its own indented line; inline tags and text stay
+// together on one line. Whitespace runs in text collapse to one space (as the
+// browser renders them anyway); <style>/<pre> contents are kept as they are.
+function formatHtml(src) {
+  const tokens = String(src || '').split(/(<!--[\s\S]*?-->|<[^>]+>)/);
+  const lines = [];
+  let depth = 0;
+  let line = '';
+  const indent = () => '  '.repeat(Math.max(0, depth));
+  const flush = () => {
+    if (line.trim()) lines.push(indent() + line.trim());
+    line = '';
+  };
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (!tok) continue;
+    if (tok.startsWith('<!--') || /^<!/i.test(tok)) { flush(); lines.push(indent() + tok); continue; }
+    if (!tok.startsWith('<')) {
+      line += line ? tok.replace(/\s+/g, ' ') : tok.replace(/\s+/g, ' ').trimStart();
+      continue;
+    }
+    const m = tok.match(/^<(\/?)([A-Za-z][\w:-]*)/);
+    if (!m) { line += tok; continue; }
+    const closing = m[1] === '/';
+    const name = m[2].toLowerCase();
+    if (INLINE_TAGS.has(name)) { line += tok; continue; }
+    flush();
+    if (closing) {
+      depth--;
+      lines.push(indent() + tok);
+      continue;
+    }
+    lines.push(indent() + tok);
+    if (VOID_TAGS.has(name) || tok.endsWith('/>')) continue;
+    if (RAW_TAGS.has(name)) {
+      // Copy everything up to the matching close tag unchanged
+      let raw = '';
+      while (i + 1 < tokens.length && !new RegExp(`^</${name}\\s*>$`, 'i').test(tokens[i + 1] || '')) {
+        raw += tokens[++i];
+      }
+      if (raw.trim()) lines.push(raw.replace(/^\n+|\s+$/g, ''));
+      if (i + 1 < tokens.length) lines.push(indent() + tokens[++i]);
+      continue;
+    }
+    depth++;
+  }
+  flush();
+  return lines.join('\n');
+}
+function formatSource() {
+  sourceContent.value = formatHtml(sourceContent.value);
+}
 
 // Export default email structure for use in other components
 function getDefaultEmailStructure() {
@@ -532,7 +797,7 @@ function getDefaultEmailStructure() {
             { text: 'Update preferences', url: '{{preferences_url}}' },
             { text: 'View in browser', url: '{{browser_url}}' }
           ],
-          copyright: '2025 UH Population Health. All rights reserved.',
+          copyright: '{{ current_year }} UH Population Health. All rights reserved.',
           textColor: '#ffffff',
           blockBackground: '#c8102e'
         },
@@ -541,7 +806,7 @@ function getDefaultEmailStructure() {
       }
     ],
     settings: {
-      width: '600px',
+      width: `${EMAIL_WIDTH}px`,
       backgroundColor: '#ffffff',
       contentBackgroundColor: '#ffffff',
       textColor: '#1f2937',
@@ -557,6 +822,21 @@ function generateBlockId() {
 }
 
 function addBlock(blockType, insertIndex = null) {
+  if (paletteDrawerOpen.value) closePaletteDrawer({ restoreFocus: false });
+  if (blockType === 'footer') {
+    // Only one footer is allowed. Adding another used to replace the existing
+    // one (losing its content); point the user at it instead.
+    const existing = emailBlocks.value.find(b => b.type === 'footer');
+    if (existing) {
+      selectBlock(existing.id);
+      showNotice('This email already has a footer. Use its Edit button to change it.');
+      nextTick(() => document.querySelector(`[data-block-id="${existing.id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+      return;
+    }
+  }
+  if (blockType === 'header' && emailBlocks.value.some(b => b.type === 'header')) {
+    showNotice('This email already has a header. A second one was added above the footer; delete it if that was a mistake.', 'Undo', undo);
+  }
   const newBlock = createBlock(blockType);
   if (blockType === 'footer') {
     // Ensure only one footer exists: remove existing footers, then append the new one at the end
@@ -585,14 +865,9 @@ async function removeBlock(blockId) {
   const index = emailBlocks.value.findIndex(b => b.id === blockId);
   if (index > -1) {
     const block = emailBlocks.value[index];
-    
-    // Extract and delete all images associated with this block
     const imageUrls = extractImageUrls(block);
-    for (const url of imageUrls) {
-      await deleteImageFromServer(url);
-    }
-    
-    // Allow deletion of footer blocks - remove the locked check
+    const label = blockTypes.find(t => t.type === block.type)?.label || 'Block';
+
     emailBlocks.value.splice(index, 1);
     // Clean up any editor instance tied to this block
     if (blockEditors.value[blockId]) {
@@ -600,6 +875,17 @@ async function removeBlock(blockId) {
       delete blockEditors.value[blockId];
     }
     updateContent();
+    showNotice(`${label} deleted.`, 'Undo', undo);
+
+    // Remove the block's uploaded images from the server later, and only if no
+    // block (including a duplicate) or undo step still uses them. Deleting them
+    // straight away broke duplicates and made undo restore broken images.
+    if (imageUrls.length) {
+      setTimeout(() => {
+        const stillUsed = snapshotBlocks() + undoStack.value.join('') + redoStack.value.join('');
+        imageUrls.filter(url => !stillUsed.includes(url)).forEach(url => deleteImageFromServer(url));
+      }, 15000);
+    }
   }
 }
 
@@ -644,9 +930,80 @@ function updateBlockContent(blockId, content) {
   }
 }
 
+// ---- Undo / redo -------------------------------------------------------
+// Snapshots of the block list. updateContent() runs after every change, so it
+// records the previous state; content applied from outside (load, template)
+// only resets the baseline.
+const HISTORY_LIMIT = 50;
+const undoStack = ref([]);
+const redoStack = ref([]);
+let lastSnapshot = null;
+let restoringHistory = false;
+// Open editor's live-preview session: { before: snapshot, lastPayload } (see startEditSession)
+let editSession = null;
+// What this builder last sent to v-model; the parent echoes it straight back
+let lastEmittedStructure = null;
+const editSessionActive = ref(false);
+const snapshotBlocks = () => JSON.stringify(emailBlocks.value);
+
+function markBaseline() {
+  lastSnapshot = snapshotBlocks();
+}
+
+function recordHistory() {
+  const snap = snapshotBlocks();
+  if (!restoringHistory && lastSnapshot !== null && snap !== lastSnapshot) {
+    undoStack.value.push(lastSnapshot);
+    if (undoStack.value.length > HISTORY_LIMIT) undoStack.value.shift();
+    redoStack.value = [];
+  }
+  lastSnapshot = snap;
+}
+
+function restoreSnapshot(snap) {
+  restoringHistory = true;
+  try {
+    emailBlocks.value = JSON.parse(snap);
+    selectedBlockId.value = null;
+    updateContent();
+  } finally {
+    restoringHistory = false;
+  }
+}
+
+function undo() {
+  if (!undoStack.value.length) return;
+  redoStack.value.push(snapshotBlocks());
+  restoreSnapshot(undoStack.value.pop());
+  hideNotice();
+}
+
+function redo() {
+  if (!redoStack.value.length) return;
+  undoStack.value.push(snapshotBlocks());
+  restoreSnapshot(redoStack.value.pop());
+}
+
+// ---- Notice bar (short messages, optional action such as Undo) ------------
+const notice = ref(null); // { text, actionLabel, action }
+let noticeTimer = null;
+function showNotice(text, actionLabel = null, action = null, ms = 8000) {
+  clearTimeout(noticeTimer);
+  notice.value = { text, actionLabel, action };
+  noticeTimer = setTimeout(() => { notice.value = null; }, ms);
+}
+function hideNotice() {
+  clearTimeout(noticeTimer);
+  notice.value = null;
+}
+
 function updateContent() {
   if (isApplying.value) return;
+  // While an editor previews changes live, the whole edit becomes one undo step
+  // when it is saved (commitEditSession)
+  if (!editSession) recordHistory();
   const structure = JSON.stringify(emailStructure.value);
+  lastEmittedStructure = structure;
   emit('update:modelValue', structure);
   emit('update:html-content', finalHtmlContent.value);
 }
@@ -661,22 +1018,61 @@ function onDragEnd() {
   // Clear any visual placeholder and dragged state
   dragOverIndex.value = null;
   draggedBlock.value = null;
+  movingBlockId.value = null;
   columnDragOverIndex.value = null;
   canvasColumnHover.value = { blockId: null, colIdx: null };
 }
 
 function onDragOver(event, insertIndex = null) {
   event.preventDefault();
-  event.dataTransfer.dropEffect = 'copy';
-  if (draggedBlock.value && insertIndex !== null) {
+  event.dataTransfer.dropEffect = movingBlockId.value ? 'move' : 'copy';
+  if (isDraggingBlock.value && insertIndex !== null) {
     dragOverIndex.value = insertIndex;
   }
 }
 
 function onDragEnter(insertIndex) {
-  if (draggedBlock.value) {
+  if (isDraggingBlock.value) {
     dragOverIndex.value = insertIndex;
   }
+}
+
+// Reorder: drag a block by its handle
+function onBlockHandleDragStart(event, blockId) {
+  movingBlockId.value = blockId;
+  selectedBlockId.value = blockId;
+  event.dataTransfer.effectAllowed = 'move';
+  event.dataTransfer.setData('text/plain', blockId); // Firefox needs data to start a drag
+  const el = event.target.closest?.('[data-block-id]');
+  if (el) event.dataTransfer.setDragImage(el, 24, 16);
+}
+
+// Drop zones right before or after the block being moved would not move it
+function isDropZoneShown(insertIndex) {
+  if (draggedBlock.value) return true;
+  if (!movingBlockId.value) return false;
+  const from = emailBlocks.value.findIndex(b => b.id === movingBlockId.value);
+  return insertIndex !== from && insertIndex !== from + 1;
+}
+
+// insertIndex counts positions in the list before the block is taken out
+function moveBlockTo(blockId, insertIndex) {
+  const from = emailBlocks.value.findIndex(b => b.id === blockId);
+  if (from < 0) return;
+  const to = insertIndex > from ? insertIndex - 1 : insertIndex;
+  if (to === from) return;
+  const [block] = emailBlocks.value.splice(from, 1);
+  emailBlocks.value.splice(to, 0, block);
+  selectedBlockId.value = blockId;
+  updateContent();
+}
+
+// Alt+Arrow on a focused block; keeps keyboard focus on the moved block
+function moveBlockByKey(blockId, direction) {
+  if (direction < 0) moveBlockUp(blockId); else moveBlockDown(blockId);
+  nextTick(() => {
+    emailCanvasRef.value?.querySelector(`[data-block-id="${blockId}"]`)?.focus();
+  });
 }
 
 function onDragLeave(insertIndex) {
@@ -688,6 +1084,14 @@ function onDragLeave(insertIndex) {
 
 function onDrop(event, insertIndex = null) {
   event.preventDefault();
+  if (movingBlockId.value) {
+    const target = insertIndex !== null ? insertIndex : dragOverIndex.value;
+    // Dropped somewhere other than a drop zone: leave the order alone
+    if (target !== null && target !== undefined) moveBlockTo(movingBlockId.value, target);
+    movingBlockId.value = null;
+    dragOverIndex.value = null;
+    return;
+  }
   if (draggedBlock.value) {
     const targetIndex = insertIndex !== null ? insertIndex : (dragOverIndex.value ?? emailBlocks.value.length);
     addBlock(draggedBlock.value, targetIndex);
@@ -755,37 +1159,30 @@ function onCanvasColumnDrop(event, blockId, colIdx) {
   event.stopPropagation();
   try {
     if (!draggedBlock.value) return;
-    const newBlock = createBlock(draggedBlock.value);
-    const blk = emailBlocks.value.find(b => b.id === blockId);
-    if (!blk) return;
-    // Normalize columns to items-based structure
-    const cols = normalizeColumnsItems(blk.data?.columns || []);
-    // Remove padding for text blocks in columns
-    if (newBlock.type === 'text' && newBlock.data) {
-      newBlock.data.padding = '0';
-      newBlock.content = getBlockHtml(newBlock.type, newBlock.data);
-    }
-    const item = {
-      id: generateBlockId(),
-      type: newBlock.type,
-      data: newBlock.data,
-      content: newBlock.content,
-    };
-    cols[colIdx].items.push(item);
-    lastDroppedByBlock.value[blockId] = { colIdx, itemIndex: cols[colIdx].items.length - 1 };
-    updateBlockData(blockId, { columns: cols });
+    insertIntoColumn(blockId, colIdx, draggedBlock.value);
   } finally {
     draggedBlock.value = null;
     canvasColumnHover.value = { blockId: null, colIdx: null };
   }
 }
 
-// Helpers for nested columns items
-function normalizeColumnsItems(columns) {
-  const cols = Array.isArray(columns) ? columns : [];
-  // Ensure 2 columns
-  const two = [cols[0] || {}, cols[1] || {}];
-  return two.map((c, i) => {
+// ---- Columns block (merged with the old Table List) --------------------------
+// One grid: `cols` columns (1-3) x `rowCount` rows. `columns` holds the cells row
+// by row: cell i is row floor(i / cols), column i % cols. Old Columns data is a
+// single row; old Table List blocks are converted when an email loads
+// (tableListToColumns). Nested-item helpers below take a cell index.
+const MAX_COLS = 3;
+function gridShape(data = {}) {
+  const cells = Array.isArray(data?.columns) ? data.columns : [];
+  const cols = Math.min(MAX_COLS, Math.max(1, Number(data?.cols) || Number(data?.count) || cells.length || 2));
+  const rows = Math.max(1, Number(data?.rowCount) || Math.ceil(cells.length / cols) || 1);
+  return { cols, rows };
+}
+function normalizeCells(data = {}) {
+  const { cols, rows } = gridShape(data);
+  const src = Array.isArray(data?.columns) ? data.columns : [];
+  return Array.from({ length: cols * rows }, (_, i) => {
+    const c = src[i] || {};
     const items = Array.isArray(c.items) ? c.items : [];
     // If legacy content string exists and no items, convert to a single text item
     if (!items.length && typeof c.content === 'string' && c.content.trim() !== '') {
@@ -800,7 +1197,7 @@ function normalizeColumnsItems(columns) {
 function getNestedItem(blockId, colIdx, itemIndex) {
   const blk = emailBlocks.value.find(b => b.id === blockId);
   if (!blk) return null;
-  const cols = normalizeColumnsItems(blk.data?.columns || []);
+  const cols = normalizeCells(blk.data);
   return (cols[colIdx]?.items || [])[itemIndex] || null;
 }
 
@@ -808,7 +1205,7 @@ function updateNestedItem(blockId, colIdx, itemIndex, newDataPartial) {
   const blkIdx = emailBlocks.value.findIndex(b => b.id === blockId);
   if (blkIdx === -1) return;
   const blk = emailBlocks.value[blkIdx];
-  const cols = normalizeColumnsItems(blk.data?.columns || []);
+  const cols = normalizeCells(blk.data);
   const items = cols[colIdx].items;
   if (!items || !items[itemIndex]) return;
   const item = items[itemIndex];
@@ -821,7 +1218,7 @@ async function removeNestedItem(blockId, colIdx, itemIndex) {
   const blkIdx = emailBlocks.value.findIndex(b => b.id === blockId);
   if (blkIdx === -1) return;
   const blk = emailBlocks.value[blkIdx];
-  const cols = normalizeColumnsItems(blk.data?.columns || []);
+  const cols = normalizeCells(blk.data);
   
   // Extract and delete image if this item is an image
   const item = cols[colIdx].items[itemIndex];
@@ -839,7 +1236,7 @@ function moveNestedItem(blockId, colIdx, fromIndex, toIndex) {
   const blkIdx = emailBlocks.value.findIndex(b => b.id === blockId);
   if (blkIdx === -1) return;
   const blk = emailBlocks.value[blkIdx];
-  const cols = normalizeColumnsItems(blk.data?.columns || []);
+  const cols = normalizeCells(blk.data);
   const arr = cols[colIdx].items;
   if (!arr || fromIndex < 0 || fromIndex >= arr.length || toIndex < 0 || toIndex > arr.length) return;
   const [it] = arr.splice(fromIndex, 1);
@@ -879,7 +1276,7 @@ function onNestedDrop(event, blockId, colIdx, index) {
     const blkIdx = emailBlocks.value.findIndex(b => b.id === blockId);
     if (blkIdx !== -1) {
       const blk = emailBlocks.value[blkIdx];
-      const cols = normalizeColumnsItems(blk.data?.columns || []);
+      const cols = normalizeCells(blk.data);
       const arr = cols[colIdx].items;
       const item = { id: generateBlockId(), type: newBlock.type, data: newBlock.data, content: newBlock.content };
       const safeIndex = Math.max(0, Math.min(index, arr.length));
@@ -900,6 +1297,7 @@ function onNestedDragEnd() {
 function openNestedEditor(blockId, colIdx, itemIndex) {
   const item = getNestedItem(blockId, colIdx, itemIndex);
   if (!item) return;
+  finishActiveEdit();
   editingNested.value = { blockId, colIdx, itemIndex };
   if (item.type === 'text' || item.type === 'heading') {
     textModalContent.value = item.data?.content || '';
@@ -907,6 +1305,7 @@ function openNestedEditor(blockId, colIdx, itemIndex) {
   } else if (item.type === 'image') {
     imageCropSrc.value = item.data?.src || null;
     imageFullWidth.value = item.data?.fullWidth || false;
+    loadImageSettings(item.data);
     originalImageFile.value = null; // No original file when editing existing image
     imageCropModified.value = false;
     enableCropTool.value = false; // Disable crop tool by default when editing
@@ -914,10 +1313,7 @@ function openNestedEditor(blockId, colIdx, itemIndex) {
     showCropPreview.value = false;
     showImageUpload.value = true;
   } else if (item.type === 'button') {
-    buttonText.value = item.data?.text || 'Click Here';
-    buttonUrl.value = item.data?.url || '#';
-    buttonTextColor.value = item.data?.color || '#ffffff';
-    buttonBackground.value = item.data?.buttonBackground || '#c8102e';
+    loadButtonEditor(item.data);
     showButtonEditor.value = true;
   } else {
     // Fallback: treat as text content
@@ -929,7 +1325,7 @@ function openNestedEditor(blockId, colIdx, itemIndex) {
 // Helper: get normalized items for a block's column index (0-based)
 function columnsItems(block, zeroBasedColIdx) {
   try {
-    const cols = normalizeColumnsItems(block?.data?.columns || []);
+    const cols = normalizeCells(block?.data);
     const arr = cols[zeroBasedColIdx]?.items;
     return Array.isArray(arr) ? arr : [];
   } catch (e) {
@@ -944,9 +1340,7 @@ function openLastNestedOrColumns(block, colIdx) {
     if (items.length > 0) {
       openNestedEditor(block.id, colIdx, items.length - 1);
     } else {
-      editingBlock.value = block.id;
-      columnGap.value = block.data?.gap || '20px';
-      showColumnEditor.value = true;
+      openColumnsEditor(block);
     }
   } catch (e) {}
 }
@@ -963,256 +1357,146 @@ function openLastNestedAcross(block) {
         return;
       }
     }
-    const left = columnsItems(block, 0);
-    const right = columnsItems(block, 1);
-    if (right.length > 0) {
-      openNestedEditor(block.id, 1, right.length - 1);
-      return;
-    }
-    if (left.length > 0) {
-      openNestedEditor(block.id, 0, left.length - 1);
-      return;
-    }
-    editingBlock.value = block.id;
-    columnGap.value = block.data?.gap || '20px';
-    showColumnEditor.value = true;
-  } catch (e) {}
-}
-
-// --- Table List Helper Functions ---
-function normalizeTableListRows(rows) {
-  const rowsArr = Array.isArray(rows) ? rows : [];
-  return rowsArr.map((r, i) => {
-    const items = Array.isArray(r.items) ? r.items : [];
-    return { items, content: r.content || '' };
-  });
-}
-
-function getTableListItem(blockId, rowIdx, itemIndex) {
-  const blk = emailBlocks.value.find(b => b.id === blockId);
-  if (!blk) return null;
-  const rows = normalizeTableListRows(blk.data?.rows || []);
-  // Ensure the row exists
-  if (!rows[rowIdx]) return null;
-  return (rows[rowIdx]?.items || [])[itemIndex] || null;
-}
-
-function updateTableListItem(blockId, rowIdx, itemIndex, newDataPartial) {
-  const blkIdx = emailBlocks.value.findIndex(b => b.id === blockId);
-  if (blkIdx === -1) return;
-  const blk = emailBlocks.value[blkIdx];
-  const rows = normalizeTableListRows(blk.data?.rows || []);
-  if (!rows[rowIdx]) return;
-  const items = rows[rowIdx].items;
-  if (!items || !items[itemIndex]) return;
-  const item = items[itemIndex];
-  item.data = { ...(item.data || {}), ...(newDataPartial || {}) };
-  item.content = getBlockHtml(item.type, item.data);
-  updateBlockData(blockId, { rows });
-}
-
-async function removeTableListItem(blockId, rowIdx, itemIndex) {
-  const blkIdx = emailBlocks.value.findIndex(b => b.id === blockId);
-  if (blkIdx === -1) return;
-  const blk = emailBlocks.value[blkIdx];
-  const rows = normalizeTableListRows(blk.data?.rows || []);
-  if (!rows[rowIdx]) return;
-  
-  // Extract and delete image if this item is an image
-  const item = rows[rowIdx].items[itemIndex];
-  const imageUrl = extractItemImageUrl(item);
-  if (imageUrl) {
-    await deleteImageFromServer(imageUrl);
-  }
-  
-  rows[rowIdx].items.splice(itemIndex, 1);
-  updateBlockData(blockId, { rows });
-}
-
-function openTableListEditor(blockId) {
-  editingBlock.value = blockId;
-  const block = emailBlocks.value.find(b => b.id === blockId);
-  if (block) {
-    tableListRowCount.value = block.data?.rowCount || 3;
-    tableListGap.value = block.data?.gap || '10px';
-    tableListMaxHeight.value = block.data?.maxHeight || '60px';
-    tableListCol1Width.value = block.data?.col1Width || '50%';
-    tableListCol2Width.value = block.data?.col2Width || '50%';
-    showTableListEditor.value = true;
-  }
-}
-
-function saveTableListChanges() {
-  updateBlockData(editingBlock.value, {
-    rowCount: tableListRowCount.value,
-    gap: tableListGap.value,
-    maxHeight: tableListMaxHeight.value,
-    col1Width: tableListCol1Width.value,
-    col2Width: tableListCol2Width.value
-  });
-  showTableListEditor.value = false;
-  editingBlock.value = null;
-}
-
-function cancelTableListEdit() {
-  showTableListEditor.value = false;
-  editingBlock.value = null;
-}
-
-function openTableListNestedEditor(blockId, rowIdx, itemIndex) {
-  const item = getTableListItem(blockId, rowIdx, itemIndex);
-  if (!item) return;
-  editingTableListNested.value = { blockId, rowIdx, itemIndex };
-  if (item.type === 'text' || item.type === 'heading') {
-    textModalContent.value = item.data?.content || '';
-    showTextEditor.value = true;
-  } else if (item.type === 'image') {
-    imageCropSrc.value = item.data?.src || null;
-    imageFullWidth.value = item.data?.fullWidth || false;
-    originalImageFile.value = null; // No original file when editing existing image
-    imageCropModified.value = false;
-    enableCropTool.value = false; // Disable crop tool by default when editing
-    cropPreviewSrc.value = null;
-    showCropPreview.value = false;
-    showImageUpload.value = true;
-  } else if (item.type === 'button') {
-    buttonText.value = item.data?.text || 'Click Here';
-    buttonUrl.value = item.data?.url || '#';
-    buttonTextColor.value = item.data?.color || '#ffffff';
-    buttonBackground.value = item.data?.buttonBackground || '#c8102e';
-    showButtonEditor.value = true;
-  } else {
-    textModalContent.value = item.data?.content || item.content || '';
-    showTextEditor.value = true;
-  }
-}
-
-// Canvas table list drop zone handlers
-function onCanvasTableListDragOver(event, blockId, rowIdx) {
-  event.preventDefault();
-  canvasTableListHover.value = { blockId, rowIdx };
-}
-
-function onCanvasTableListDrop(event, blockId, rowIdx) {
-  event.preventDefault();
-  try {
-    const newBlock = createBlock(draggedBlock.value);
-    const blk = emailBlocks.value.find(b => b.id === blockId);
-    if (!blk) return;
-    const rows = normalizeTableListRows(blk.data?.rows || []);
-    
-    // Ensure the row exists - expand rows array if needed
-    const rowCount = blk.data?.rowCount || 3;
-    const totalCells = rowCount * 2; // 2 columns per row
-    while (rows.length < totalCells) {
-      rows.push({ items: [] });
-    }
-    
-    // Ensure the specific row index exists
-    if (!rows[rowIdx]) {
-      rows[rowIdx] = { items: [] };
-    }
-    
-    // Remove padding for text blocks in table lists
-    if (newBlock.type === 'text' && newBlock.data) {
-      newBlock.data.padding = '0';
-      newBlock.content = getBlockHtml(newBlock.type, newBlock.data);
-    }
-    
-    const item = {
-      id: generateBlockId(),
-      type: newBlock.type,
-      data: newBlock.data,
-      content: newBlock.content
-    };
-    rows[rowIdx].items.push(item);
-    lastDroppedByBlock.value[blockId] = { rowIdx, itemIndex: rows[rowIdx].items.length - 1 };
-    updateBlockData(blockId, { rows });
-  } finally {
-    draggedBlock.value = null;
-    canvasTableListHover.value = { blockId: null, rowIdx: null };
-  }
-}
-
-// Table list drag handlers
-function onTableListNestedDragStart(event, blockId, rowIdx, index) {
-  tableListDragging.value = { blockId, rowIdx, index };
-  event.dataTransfer.effectAllowed = 'move';
-}
-
-function onTableListNestedDragEnd() {
-  tableListDragging.value = null;
-  tableListDragOver.value = null;
-}
-
-function onTableListNestedDragOver(event, blockId, rowIdx, index) {
-  event.preventDefault();
-  if (!tableListDragging.value) return;
-  tableListDragOver.value = { blockId, rowIdx, index };
-}
-
-function onTableListNestedDrop(event, blockId, rowIdx, index) {
-  event.preventDefault();
-  const dragging = tableListDragging.value;
-  if (dragging && dragging.blockId === blockId && dragging.rowIdx === rowIdx) {
-    moveTableListItem(blockId, rowIdx, dragging.index, index);
-  }
-  tableListDragging.value = null;
-  tableListDragOver.value = null;
-}
-
-function moveTableListItem(blockId, rowIdx, fromIndex, toIndex) {
-  const blkIdx = emailBlocks.value.findIndex(b => b.id === blockId);
-  if (blkIdx === -1) return;
-  const blk = emailBlocks.value[blkIdx];
-  const rows = normalizeTableListRows(blk.data?.rows || []);
-  if (!rows[rowIdx]) return;
-  const arr = rows[rowIdx].items;
-  if (!arr || fromIndex < 0 || fromIndex >= arr.length || toIndex < 0 || toIndex > arr.length) return;
-  const [it] = arr.splice(fromIndex, 1);
-  arr.splice(toIndex, 0, it);
-  updateBlockData(blockId, { rows });
-}
-
-function tableListItems(block, rowIdx) {
-  try {
-    const rows = normalizeTableListRows(block?.data?.rows || []);
-    // Ensure we have enough rows for the current rowCount
-    const rowCount = block?.data?.rowCount || 3;
-    const totalCells = rowCount * 2; // 2 columns per row
-    while (rows.length < totalCells) {
-      rows.push({ items: [] });
-    }
-    const arr = rows[rowIdx]?.items;
-    return Array.isArray(arr) ? arr : [];
-  } catch (e) {
-    return [];
-  }
-}
-
-function openLastTableListItem(block) {
-  try {
-    const last = lastDroppedByBlock.value?.[block.id];
-    if (last && last.rowIdx !== undefined) {
-      const items = tableListItems(block, last.rowIdx);
-      if (items && items[last.itemIndex]) {
-        openTableListNestedEditor(block.id, last.rowIdx, last.itemIndex);
-        return;
-      }
-    }
-    // Find last cell with items (iterate through all cells)
-    const rowCount = block.data?.rowCount || 3;
-    const totalCells = rowCount * 2; // 2 columns per row
-    for (let i = totalCells - 1; i >= 0; i--) {
-      const items = tableListItems(block, i);
+    // Last item of the right-most column that has content
+    const count = normalizeCells(block.data).length;
+    for (let c = count - 1; c >= 0; c--) {
+      const items = columnsItems(block, c);
       if (items.length > 0) {
-        openTableListNestedEditor(block.id, i, items.length - 1);
+        openNestedEditor(block.id, c, items.length - 1);
         return;
       }
     }
-    // No items, open editor
-    openTableListEditor(block.id);
+    openColumnsEditor(block);
   } catch (e) {}
+}
+
+const columnLayout = ref('50-50');
+const columnStack = ref(true);
+const gridRowCount = ref(1);
+const gridRowLines = ref(false);
+const gridAlign = ref('center');
+const gridValign = ref('top');
+const COLUMN_LAYOUTS = [
+  { value: '50-50', label: 'Equal' },
+  { value: '67-33', label: 'Wide left' },
+  { value: '33-67', label: 'Wide right' },
+];
+// Block types that can go inside a column or table cell
+const NESTABLE_TYPES = ['heading', 'text', 'image', 'button', 'divider', 'spacer'];
+
+function openColumnsEditor(block) {
+  if (activeEditorKey.value !== null && activeEditorKey.value !== 'columns') finishActiveEdit();
+  editingBlock.value = block.id;
+  columnGap.value = block.data?.gap || '20px';
+  const shape = gridShape(block.data);
+  columnCount.value = shape.cols;
+  gridRowCount.value = shape.rows;
+  columnLayout.value = block.data?.ratio || '50-50';
+  columnStack.value = block.data?.stackOnMobile ?? true;
+  gridRowLines.value = !!block.data?.rowLines;
+  gridAlign.value = block.data?.align || 'center';
+  gridValign.value = block.data?.valign || 'top';
+  showColumnEditor.value = true;
+}
+
+// Column widths (as CSS widths) for a columns block
+function gridWidths(data = {}) {
+  const { cols } = gridShape(data);
+  if (Array.isArray(data.widths) && data.widths.length === cols) return data.widths;
+  if (cols === 1) return ['100%'];
+  if (cols === 3) return ['33.33%', '33.33%', '33.34%'];
+  return data.ratio === '67-33' ? ['67%', '33%'] : data.ratio === '33-67' ? ['33%', '67%'] : ['50%', '50%'];
+}
+// Grid template for the canvas preview of a columns block
+function columnsGridTemplate(block) {
+  return gridWidths(block.data || {}).map((w) => `minmax(0, ${parseFloat(w) || 1}fr)`).join(' ');
+}
+
+// Rebuild the cells for a new shape. Removed columns' blocks move into the last
+// remaining column of the same row; removed rows are dropped (Cancel / Undo restore them).
+function reshapeCells(data, newCols, newRows) {
+  const { cols, rows } = gridShape(data);
+  const cells = JSON.parse(JSON.stringify(normalizeCells(data)));
+  const out = [];
+  for (let r = 0; r < newRows; r++) {
+    for (let c = 0; c < newCols; c++) out.push(r < rows && c < cols ? cells[r * cols + c] : { items: [] });
+  }
+  if (newCols < cols) {
+    for (let r = 0; r < Math.min(rows, newRows); r++) {
+      for (let c = newCols; c < cols; c++) out[r * newCols + newCols - 1].items.push(...cells[r * cols + c].items);
+    }
+  }
+  return out;
+}
+function setGridShape(blockId, newCols, newRows) {
+  // A grid button on the canvas is its own step: save and close any open
+  // settings first, so the change gets its own Undo (undo is off mid-edit)
+  if (activeEditorKey.value) finishActiveEdit();
+  const blk = emailBlocks.value.find((b) => b.id === blockId);
+  if (!blk) return;
+  const cols = Math.min(MAX_COLS, Math.max(1, newCols));
+  const rows = Math.max(1, newRows);
+  // This block's settings are open: keep their column / row counts in step
+  if (showColumnEditor.value && editingBlock.value === blockId) {
+    columnCount.value = cols;
+    gridRowCount.value = rows;
+  }
+  updateBlockData(blockId, { cols, rowCount: rows, columns: reshapeCells(blk.data || {}, cols, rows) });
+}
+function addGridColumn(blockId) {
+  const blk = emailBlocks.value.find((b) => b.id === blockId);
+  const { cols, rows } = gridShape(blk?.data);
+  if (cols < MAX_COLS) setGridShape(blockId, cols + 1, rows);
+}
+function removeGridColumn(blockId) {
+  const blk = emailBlocks.value.find((b) => b.id === blockId);
+  const { cols, rows } = gridShape(blk?.data);
+  if (cols <= 1) return;
+  const moved = normalizeCells(blk.data).filter((_, i) => i % cols === cols - 1).reduce((n, cell) => n + cell.items.length, 0);
+  setGridShape(blockId, cols - 1, rows);
+  showNotice(moved ? 'Column removed; its blocks moved into the column to its left.' : 'Column removed.', 'Undo', undo);
+}
+function addGridRow(blockId) {
+  const blk = emailBlocks.value.find((b) => b.id === blockId);
+  const { cols, rows } = gridShape(blk?.data);
+  setGridShape(blockId, cols, rows + 1);
+}
+async function removeGridRow(blockId) {
+  const blk = emailBlocks.value.find((b) => b.id === blockId);
+  const { cols, rows } = gridShape(blk?.data);
+  if (rows <= 1) return;
+  const count = normalizeCells(blk.data).slice((rows - 1) * cols).reduce((n, cell) => n + cell.items.length, 0);
+  if (count && !(await confirmDialog(`The last row has ${count} ${count === 1 ? 'block' : 'blocks'}. Remove the row and ${count === 1 ? 'it' : 'them'}?`, { danger: true, title: 'Remove row', confirmText: 'Remove row' }))) return;
+  setGridShape(blockId, cols, rows - 1);
+  showNotice('Row removed.', 'Undo', undo);
+}
+
+// Add a block to a column (used by drag-and-drop and the "Add block" menu)
+function insertIntoColumn(blockId, colIdx, type) {
+  const blk = emailBlocks.value.find(b => b.id === blockId);
+  if (!blk || !type) return -1;
+  const newBlock = createBlock(type);
+  const cols = normalizeCells(blk.data);
+  // Remove padding for text blocks in columns
+  if (newBlock.type === 'text' && newBlock.data) {
+    newBlock.data.padding = '0';
+    newBlock.content = getBlockHtml(newBlock.type, newBlock.data);
+  }
+  cols[colIdx].items.push({ id: generateBlockId(), type: newBlock.type, data: newBlock.data, content: newBlock.content });
+  const itemIndex = cols[colIdx].items.length - 1;
+  lastDroppedByBlock.value[blockId] = { colIdx, itemIndex };
+  updateBlockData(blockId, { columns: cols });
+  return itemIndex;
+}
+
+function addToColumnFromMenu(event, blockId, colIdx) {
+  const type = event.target.value;
+  event.target.value = '';
+  const itemIndex = insertIntoColumn(blockId, colIdx, type);
+  // Content blocks open their editor straight away
+  if (itemIndex > -1 && ['heading', 'text', 'image', 'button'].includes(type)) {
+    nextTick(() => openNestedEditor(blockId, colIdx, itemIndex));
+  }
 }
 
 // --- Padding Normalization Utilities ---
@@ -1257,7 +1541,7 @@ function normalizeAllPaddings() {
     }
     // Normalize nested items inside columns
     if (b.type === 'columns') {
-      const cols = normalizeColumnsItems((b.data && b.data.columns) || []);
+      const cols = normalizeCells(b.data);
       let nestedChanged = false;
       for (let c = 0; c < cols.length; c++) {
         const items = cols[c]?.items || [];
@@ -1273,28 +1557,6 @@ function normalizeAllPaddings() {
       }
       if (nestedChanged) {
         b.data = { ...(b.data || {}), columns: cols };
-        b.content = getBlockHtml(b.type, b.data || {});
-        changed = true;
-      }
-    }
-    // Normalize nested items inside table list
-    if (b.type === 'tablelist') {
-      const rows = normalizeTableListRows((b.data && b.data.rows) || []);
-      let nestedChanged = false;
-      for (let r = 0; r < rows.length; r++) {
-        const items = rows[r]?.items || [];
-        for (let j = 0; j < items.length; j++) {
-          const it = items[j];
-          const nd = normalizePaddingForBlockType(it.type, it.data || {});
-          if (JSON.stringify(nd) !== JSON.stringify(it.data || {})) {
-            it.data = nd;
-            it.content = getBlockHtml(it.type, it.data);
-            nestedChanged = true;
-          }
-        }
-      }
-      if (nestedChanged) {
-        b.data = { ...(b.data || {}), rows };
         b.content = getBlockHtml(b.type, b.data || {});
         changed = true;
       }
@@ -1324,7 +1586,7 @@ function loadTemplate(template) {
       if (parsed.blocks && Array.isArray(parsed.blocks)) {
         console.log('Found blocks structure, loading', parsed.blocks.length, 'blocks');
         // Ensure each block has proper structure and regenerate IDs
-        emailBlocks.value = parsed.blocks.map((block) => {
+        emailBlocks.value = parsed.blocks.map(normalizeLegacyBlock).map((block) => {
           const newId = generateBlockId();
           return {
             id: newId,
@@ -1366,15 +1628,19 @@ function loadTemplate(template) {
 
 // Helper function to parse HTML content into individual blocks
 function parseHtmlIntoBlocks(htmlContent) {
-  console.log('parseHtmlIntoBlocks called with:', htmlContent);
   
   if (!htmlContent) return [];
   
   const blocks = [];
   const tempDiv = document.createElement('div');
-  tempDiv.innerHTML = htmlContent;
+  if (/<(html|head|body)[\s>]/i.test(htmlContent)) {
+    // innerHTML on a <div> drops <html>/<head>/<body> and would turn <meta>,
+    // <title>, <style> into blocks; only the body is email content
+    tempDiv.innerHTML = new DOMParser().parseFromString(htmlContent, 'text/html').body.innerHTML;
+  } else {
+    tempDiv.innerHTML = htmlContent;
+  }
 
-  console.log('tempDiv innerHTML length:', tempDiv.innerHTML?.length || 0);
 
   // Helper: safe style reads without throwing
   const safeStyle = (el, prop, fallback) => {
@@ -1434,7 +1700,6 @@ function parseHtmlIntoBlocks(htmlContent) {
     root = root.children[0];
     const body = root.querySelector('body');
     if (body) root = body;
-    console.log('Unwrapped to <body>');
   }
   // Iteratively unwrap single-child containers to reach meaningful children.
   // Content-bearing wrappers (text, images, mixed content, header-block) are
@@ -1446,7 +1711,6 @@ function parseHtmlIntoBlocks(htmlContent) {
     if (WRAPPER_TAGS.includes(t) && isStructuralWrapper(only)) {
       root = only;
       unwraps++;
-      console.log('Unwrapped wrapper level', unwraps, 'tag:', t);
     } else {
       break;
     }
@@ -1468,8 +1732,6 @@ function parseHtmlIntoBlocks(htmlContent) {
     candidates = Array.from(root.children);
   }
 
-  console.log('Candidate elements count:', candidates.length, 'root tag:', tag);
-  console.log('Candidates:', candidates.map(c => ({ tag: c.tagName, class: c.className, id: c.id })));
 
   if (candidates.length === 0) {
     // As a fallback, treat full HTML as a single text block
@@ -1499,30 +1761,20 @@ function parseHtmlIntoBlocks(htmlContent) {
       deepChildren = Array.from(deeper.children);
     }
     if (deepChildren.length > 1 && isStructuralWrapper(deeper)) {
-      console.log('Performed secondary unwrap. New candidate count:', deepChildren.length);
       candidates = deepChildren;
     }
   }
 
   // Special handling for newsletter containers - look for direct children that are content blocks
   if (candidates.length <= 8 && candidates.length > 0) {
-    console.log('Checking for newsletter container in candidates...');
     
     // Check each candidate for newsletter container
     for (let i = 0; i < candidates.length; i++) {
       const candidate = candidates[i];
-      console.log(`Candidate ${i}:`, {
-        tag: candidate.tagName,
-        class: candidate.className,
-        hasNewsletterClass: candidate.classList?.contains('newsletter-container'),
-        childrenCount: candidate.children?.length || 0
-      });
       
       if (candidate.classList?.contains('newsletter-container')) {
-        console.log('Found newsletter container directly, children count:', candidate.children.length);
         if (candidate.children.length > 1) {
           candidates = Array.from(candidate.children);
-          console.log('Updated candidates to newsletter container children:', candidates.length);
           break;
         }
       }
@@ -1530,10 +1782,8 @@ function parseHtmlIntoBlocks(htmlContent) {
       // Also check if this candidate contains a newsletter container
       const nestedContainer = candidate.querySelector('.newsletter-container');
       if (nestedContainer) {
-        console.log('Found nested newsletter container, children count:', nestedContainer.children.length);
         if (nestedContainer.children.length > 1) {
           candidates = Array.from(nestedContainer.children);
-          console.log('Updated candidates to nested newsletter container children:', candidates.length);
           break;
         }
       }
@@ -1564,7 +1814,27 @@ function parseHtmlIntoBlocks(htmlContent) {
     // text so embedded images are never dropped by the heuristics below.
     const imageBearing = imageCount(element) > 0 && !imageOnly;
 
-    if (explicitHeader || (!imageBearing && element.querySelector('h1, h2, h3, h4, h5, h6'))) {
+    const onlyHeading = !explicitHeader && !imageBearing ? element.querySelector('h1, h2, h3, h4, h5, h6') : null;
+    if (onlyHeading && (element.textContent || '').trim() === (onlyHeading.textContent || '').trim()) {
+      // A lone h1-h6 (what a Heading block renders) is a heading, not a header
+      const level = Math.min(3, Number(onlyHeading.tagName[1]) || 2);
+      const align = (element.style?.textAlign || onlyHeading.style?.textAlign || '').trim();
+      blocks.push({
+        id: generateBlockId(),
+        type: 'heading',
+        content: outerHTML,
+        data: {
+          content: onlyHeading.innerHTML,
+          level,
+          fontSize: onlyHeading.style?.fontSize || ({ 1: '28px', 2: '22px', 3: '18px' })[level],
+          ...(element.style?.padding ? { padding: element.style.padding } : {}),
+          ...(['left', 'center', 'right'].includes(align) ? { align } : {}),
+          ...((onlyHeading.style?.color || element.style?.color) ? { color: onlyHeading.style.color || element.style.color } : {}),
+        },
+        editable: true,
+        locked: false
+      });
+    } else if (explicitHeader || (!imageBearing && element.querySelector('h1, h2, h3, h4, h5, h6'))) {
       // Header-like (explicit .header-block always wins, incl. logo images)
       const heading = element.querySelector('h1, h2, h3, h4, h5, h6');
       const title = heading?.textContent?.trim() || '';
@@ -1699,7 +1969,7 @@ function createBlock(type) {
   const blockDefaults = {
     header: { 
       title: 'Newsletter Title', 
-      subtitle: 'Your weekly dose of updates',
+      subtitle: '{{ current_date }}',
       textColor: '#ffffff',
       padding: '30px 12px',
       fullWidth: false,
@@ -1728,7 +1998,7 @@ function createBlock(type) {
     },
     image: { 
       src: '', 
-      alt: 'Image description', 
+      alt: '', 
       width: '100%',
       height: '200px',
       borderRadius: '8px',
@@ -1741,33 +2011,34 @@ function createBlock(type) {
       color: '#ffffff',
       borderRadius: '25px',
       padding: '12px 25px',
-      blockBackground: '#c8102e'
+      buttonBackground: '#c8102e',
+      align: 'center',
+      fullWidth: false
     },
     columns: {
-      count: 2,
+      cols: 2,
+      rowCount: 1,
       gap: '20px',
       padding: '20px 12px',
       fullWidth: false,
-      columns: [
-        { content: '<p>Column 1 content</p>' },
-        { content: '<p>Column 2 content</p>' }
-      ]
+      ratio: '50-50',
+      stackOnMobile: true,
+      rowLines: false,
+      align: 'center',
+      valign: 'top',
+      // Empty cells: content is added with each cell's "Add block" menu
+      columns: [{ items: [] }, { items: [] }]
     },
+    // "Table List" in the block list: the same Columns block, preset as rows with lines
     tablelist: {
+      ...TABLE_LIST_LOOK,
+      cols: 2,
       rowCount: 3,
-      gap: '10px',
+      gap: '20px',
       padding: '10px 35px',
-      maxHeight: '60px',
-      col1Width: '50%',
-      col2Width: '50%',
-      rows: [
-        { items: [] },
-        { items: [] },
-        { items: [] },
-        { items: [] },
-        { items: [] },
-        { items: [] }
-      ]
+      fullWidth: false,
+      ratio: '50-50',
+      columns: Array.from({ length: 6 }, () => ({ items: [] })),
     },
     divider: { style: 'solid', color: '#e5e7eb', margin: '20px 0' },
     footer: {
@@ -1777,17 +2048,18 @@ function createBlock(type) {
         { text: 'Update preferences', url: '{{preferences_url}}' },
         { text: 'View in browser', url: '{{browser_url}}' }
       ],
-      copyright: '2025 Your Company Name. All rights reserved.',
+      copyright: '{{ current_year }} UH Population Health. All rights reserved.',
       textColor: '#ffffff',
       blockBackground: '#c8102e'
     },
     spacer: { height: '20px' }
   };
   
+  const realType = type === 'tablelist' ? 'columns' : type;
   return {
     id,
-    type,
-    content: getBlockHtml(type, blockDefaults[type] || {}),
+    type: realType,
+    content: getBlockHtml(realType, blockDefaults[type] || {}),
     data: blockDefaults[type] || {}
   };
 }
@@ -1810,10 +2082,8 @@ function getBlockHtml(type, data) {
     try {
       const styles = [];
       
-      console.log('[EmailBuilder] getBlockStyles called with blockData:', blockData);
       
       if (blockData?.blockBackground) {
-        console.log('[EmailBuilder] Adding blockBackground:', blockData.blockBackground);
         styles.push(`background: ${blockData.blockBackground}`);
       }
       if (blockData?.margin) styles.push(`margin: ${blockData.margin}`);
@@ -1829,7 +2099,6 @@ function getBlockHtml(type, data) {
       }
       
       const result = styles.length > 0 ? styles.join('; ') + ';' : '';
-      console.log('[EmailBuilder] getBlockStyles result:', result);
       return result;
     } catch (error) {
       console.error('[EmailBuilder] Error in getBlockStyles:', error, 'blockData:', blockData);
@@ -1940,13 +2209,14 @@ function getBlockHtml(type, data) {
       const headingStyles = getBlockStyles(data);
       let headingContent = data.content || 'Your Heading Here';
       
-      // Extract text-align from wrapping <p> tag if present (common TipTap output)
-      let textAlign = 'left';
+      // Explicit alignment (heading editor) wins; otherwise take it from a
+      // wrapping <p style="text-align"> (TipTap output)
+      let textAlign = ['left', 'center', 'right'].includes(data.align) ? data.align : 'left';
       const pTagMatch = headingContent.match(/^<p[^>]*style=["']([^"']*)["'][^>]*>/i);
       if (pTagMatch) {
         const styleAttr = pTagMatch[1];
         const alignMatch = styleAttr.match(/text-align\s*:\s*([^;]+)/i);
-        if (alignMatch) {
+        if (alignMatch && !data.align) {
           textAlign = alignMatch[1].trim();
         }
       }
@@ -2008,67 +2278,77 @@ function getBlockHtml(type, data) {
         ? ` height="${escAttr(String(data.height).trim())}"` : '';
       const imgClassAttr = data.class ? ` class="${escAttr(data.class)}"` : '';
       const authorImgStyle = String(data.style || '').trim();
-      const imgStyleAttr = `width: ${imgWidthCss}; max-width: 100%; height: ${imgHeightCss}; border-radius: ${borderRadius}; display: block;${authorImgStyle ? ` ${authorImgStyle}` : ''}`;
+      const imgAlignCss = data.align === 'left'
+        ? ' margin-left: 0; margin-right: auto;'
+        : data.align === 'right' ? ' margin-left: auto; margin-right: 0;'
+        : data.align === 'center' ? ' margin-left: auto; margin-right: auto;' : '';
+      const imgStyleAttr = `width: ${imgWidthCss}; max-width: 100%; height: ${imgHeightCss}; border-radius: ${borderRadius}; display: block;${imgAlignCss}${authorImgStyle ? ` ${authorImgStyle}` : ''}`;
+      const imgTag = `<img src="${escAttr(data.src)}" alt="${escAttr(data.alt ?? '')}"${imgWidthAttr}${imgHeightAttr}${imgClassAttr} style="${escAttr(imgStyleAttr)}" />`;
+      const imgLinked = data.link ? `<a href="${escAttr(data.link)}" style="display: block; text-decoration: none;">${imgTag}</a>` : imgTag;
       return data.src ?
-        `<div style="display: flow-root; padding: ${imgPadding}; ${imageStyles}"><img src="${escAttr(data.src)}" alt="${escAttr(data.alt || 'Image')}"${imgWidthAttr}${imgHeightAttr}${imgClassAttr} style="${escAttr(imgStyleAttr)}" /></div>` :
+        `<div style="display: flow-root; padding: ${imgPadding}; ${imageStyles}">${imgLinked}</div>` :
         `<div style="display: flow-root; padding: ${imgPadding}; ${imageStyles}"><div style="width: 100%; height: ${data.height || '200px'}; background: linear-gradient(45deg, #e8f2ff 0%, #f0f8ff 100%); border: 2px dashed #cce7ff; border-radius: ${borderRadius}; display: flex; align-items: center; justify-content: center; color: #667eea; font-size: 14px; cursor: pointer;">Image Placeholder (Click to upload)</div></div>`;
-    case 'button':
+    case 'button': {
+      data = data || {};
+      const escBtn = (v) => String(v ?? '')
+        .replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       const buttonBg = data.buttonBackground || '#c8102e';
       const buttonWrapperStyles = getBlockStyles(data);
-      return `<div style="text-align: center; margin: 20px 0; ${buttonWrapperStyles}"><a href="${data.url}" style="display: inline-block; padding: ${data.padding}; background: ${buttonBg}; color: ${data.color || '#ffffff'}; text-decoration: none; border-radius: ${data.borderRadius}; font-weight: 600; transition: transform 0.2s ease;">${data.text}</a></div>`;
+      const buttonAlignCss = ['left', 'right', 'center'].includes(data.align) ? data.align : 'center';
+      const buttonDisplay = data.fullWidth ? 'block' : 'inline-block';
+      return `<div style="text-align: ${buttonAlignCss}; margin: 20px 0; ${buttonWrapperStyles}"><a href="${escBtn(data.url || '#')}" style="display: ${buttonDisplay}; padding: ${data.padding || '12px 25px'}; background: ${buttonBg}; color: ${data.color || '#ffffff'}; text-decoration: none; border-radius: ${data.borderRadius ?? '25px'}; font-weight: 600; text-align: center;">${escBtn(data.text || 'Click Here')}</a></div>`;
+    }
     case 'columns':
       try {
         data = data || {};
-        console.log('[EmailBuilder] Rendering columns with data:', data);
-        const count = 2; // enforce two columns only
-        const gap = data.gap || '20px';
-        const cols = Array.isArray(data.columns) ? data.columns : [];
-        const getInner = (col) => {
-          const items = Array.isArray(col?.items) ? col.items : [];
-          return items.length
-            ? items.map(it => {
-                if (!it) return '';
-                // Override padding to 0 for text blocks in columns
-                if (it.type === 'text' && it.data) {
-                  const modifiedData = { ...it.data, padding: '0' };
-                  return getBlockHtml(it.type, modifiedData);
-                }
-                return it.content || getBlockHtml(it.type || 'text', it.data || {});
-              }).join('')
-            : ((col && col.content) || '');
-        };
-        const c0 = getInner(cols[0] || {});
-        const c1 = getInner(cols[1] || {});
-        // Derive half-gap (px only). If not px, fallback to 20px total gap.
+        const { cols, rows: rowCount } = gridShape(data);
+        const cells = normalizeCells(data);
+        const getInner = (cell) => (Array.isArray(cell?.items) ? cell.items : []).map(it => {
+          if (!it) return '';
+          // Text inside a cell has no padding of its own
+          if (it.type === 'text' && it.data) return getBlockHtml('text', { ...it.data, padding: '0' });
+          return it.content || getBlockHtml(it.type || 'text', it.data || {});
+        }).join('');
         let gapPx = 20;
-        try {
-          const m = String(gap).match(/^(\d+)px$/);
-          if (m) gapPx = Math.max(0, parseInt(m[1], 10));
-        } catch (e) {}
+        const gm = String(data.gap || '20px').match(/^(\d+)px$/);
+        if (gm) gapPx = Math.max(0, parseInt(gm[1], 10));
         const halfGap = Math.round(gapPx / 2);
-        const tdLeftStyle = `text-align: center; vertical-align: top; padding-right: ${halfGap}px;`;
-        const tdRightStyle = `text-align: center; vertical-align: top; padding-left: ${halfGap}px;`;
-        const columnsWrapperStyles = getBlockStyles(data);
-        console.log('[EmailBuilder] columnsWrapperStyles:', columnsWrapperStyles);
-        const html = [
-          `<div style="padding: ${getPadding(data)}; text-align: center; ${columnsWrapperStyles}">`,
+        const widths = gridWidths(data);
+        const align = ['left', 'center', 'right'].includes(data.align) ? data.align : 'center';
+        const valign = data.valign === 'middle' ? 'middle' : 'top';
+        const lines = !!data.rowLines;
+        // nl-col: lets the stylesheet stack columns on narrow screens (see finalHtmlContent)
+        const colClass = data.stackOnMobile !== false && cols > 1 ? ' class="nl-col"' : '';
+        const trs = [];
+        for (let r = 0; r < rowCount; r++) {
+          const tds = [];
+          for (let c = 0; c < cols; c++) {
+            const pad = lines
+              ? 'padding: 8px 12px; border-bottom: 1px solid #e5e7eb;'
+              : [
+                  c > 0 ? `padding-left: ${halfGap}px;` : '',
+                  c < cols - 1 ? `padding-right: ${halfGap}px;` : '',
+                  r < rowCount - 1 ? `padding-bottom: ${gapPx}px;` : '',
+                ].join(' ');
+            tds.push(`<td${colClass} align="${align}" valign="${valign}" width="${widths[c]}" style="width: ${widths[c]}; text-align: ${align}; vertical-align: ${valign}; ${pad}">${getInner(cells[r * cols + c])}</td>`);
+          }
+          trs.push(`<tr>${tds.join('')}</tr>`);
+        }
+        return [
+          `<div style="padding: ${getPadding(data)}; text-align: ${align}; ${getBlockStyles(data)}">`,
           `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="border-collapse: collapse; mso-table-lspace: 0pt; mso-table-rspace: 0pt;">`,
-          `<tr>`,
-          `<td align="center" valign="top" width="50%" style="${tdLeftStyle}">${c0}</td>`,
-          `<td align="center" valign="top" width="50%" style="${tdRightStyle}">${c1}</td>`,
-          `</tr>`,
+          trs.join(''),
           `</table>`,
-          `</div>`
+          `</div>`,
         ].join('');
-        console.log('[EmailBuilder] Columns HTML first 200 chars:', html.substring(0, 200));
-        return html;
       } catch (error) {
         console.error('[EmailBuilder] Error rendering columns block:', error);
         return `<div style="padding: 10px; background: #fee; border: 1px solid #f00; color: #c00;">Error rendering columns: ${error.message}</div>`;
       }
     case 'divider':
       data = data || {};
-      return `<hr style="border: none; border-top: 1px ${data.style || 'solid'} ${data.color || '#e5e7eb'}; margin: ${data.margin || '20px 0'};" />`;
+      // width < 100% is centred; margin-left/right follow the margin shorthand on purpose
+      return `<hr style="border: none; border-top: ${data.thickness || '1px'} ${data.style || 'solid'} ${data.color || '#e5e7eb'}; margin: ${data.margin || '20px 0'}; width: ${data.width || '100%'}; margin-left: auto; margin-right: auto;" />`;
     case 'footer':
       const linksArr = Array.isArray(data.links) ? data.links : [];
       const footerLinks = linksArr.map(link => 
@@ -2076,49 +2356,6 @@ function getBlockHtml(type, data) {
       ).join(' | ');
       const footerStyles = getBlockStyles(data);
       return `<div style="color: ${(data && data.textColor) || '#ffffff'}; padding: 25px 30px; text-align: center; border-top: 1px solid #eee; ${footerStyles}"><div>${(data && data.content) || ''}</div><p style="margin: 5px 0; color: ${(data && data.textColor) || '#ffffff'}; font-size: 14px;">${footerLinks}</p><p style="margin: 5px 0; color: ${(data && data.textColor) || '#ffffff'}; font-size: 14px;">&copy; ${(data && data.copyright) || ''}</p></div>`;
-    case 'tablelist':
-      try {
-        data = data || {};
-        const rowCount = data.rowCount || 3;
-        const rowGap = data.gap || '10px';
-        const maxHeight = data.maxHeight || '60px';
-        const col1Width = data.col1Width || '50%';
-        const col2Width = data.col2Width || '50%';
-        const rows = Array.isArray(data.rows) ? data.rows : [];
-        const getRowInner = (row) => {
-          const items = Array.isArray(row?.items) ? row.items : [];
-          return items.length
-            ? items.map(it => {
-                if (!it) return '';
-                // Override padding to 0 for text blocks in table lists
-                if (it.type === 'text' && it.data) {
-                  const modifiedData = { ...it.data, padding: '0' };
-                  return getBlockHtml(it.type, modifiedData);
-                }
-                return it.content || getBlockHtml(it.type || 'text', it.data || {});
-              }).join('')
-            : ((row && row.content) || '');
-        };
-        const tableRows = [];
-        for (let i = 0; i < rowCount; i++) {
-          const col1Content = getRowInner(rows[i * 2] || {});
-          const col2Content = getRowInner(rows[i * 2 + 1] || {});
-          tableRows.push(
-            `<tr><td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; vertical-align: middle; max-height: ${maxHeight}; width: ${col1Width};">${col1Content || `<p style="margin: 0; font-size: 14px; color: #666;">Cell ${i * 2 + 1}</p>`}</td><td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; vertical-align: middle; max-height: ${maxHeight}; width: ${col2Width};">${col2Content || `<p style="margin: 0; font-size: 14px; color: #666;">Cell ${i * 2 + 2}</p>`}</td></tr>`
-          );
-        }
-        const tableListStyles = getBlockStyles(data);
-        return [
-          `<div style="padding: ${getPadding(data)}; ${tableListStyles}">`,
-          `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="border-collapse: collapse; mso-table-lspace: 0pt; mso-table-rspace: 0pt; margin-bottom: ${rowGap};">`,
-          tableRows.join(''),
-          `</table>`,
-          `</div>`
-        ].join('');
-      } catch (error) {
-        console.error('[EmailBuilder] Error rendering tablelist block:', error);
-        return `<div style="padding: 10px; background: #fee; border: 1px solid #f00; color: #c00;">Error rendering table list: ${error.message}</div>`;
-      }
     case 'spacer':
       const spacerStyles = getBlockStyles(data);
       return `<div style="height: ${data.height}; ${spacerStyles}"></div>`;
@@ -2130,6 +2367,7 @@ function getBlockHtml(type, data) {
 // Block editing functions
 // Open block settings modal
 function openBlockSettings(blockId) {
+  finishActiveEdit();
   editingBlock.value = blockId;
   const block = emailBlocks.value.find(b => b.id === blockId);
   if (block) {
@@ -2145,20 +2383,8 @@ function openBlockSettings(blockId) {
   }
 }
 
-function saveBlockSettings() {
-  const borderValue = blockBorder.value === 'custom' 
-    ? `${blockBorderWidth.value} ${blockBorderStyle.value} ${blockBorderColor.value}`
-    : blockBorder.value;
-  
-  console.log('[EmailBuilder] saveBlockSettings called with:', {
-    blockId: editingBlock.value,
-    margin: blockMargin.value,
-    padding: blockPadding.value,
-    blockBackground: blockBackground.value,
-    border: blockBorder.value,
-  });
-  
-  updateBlockData(editingBlock.value, {
+function blockSettingsPayload() {
+  return {
     margin: blockMargin.value,
     padding: blockPadding.value,
     blockBackground: blockBackground.value,
@@ -2166,17 +2392,24 @@ function saveBlockSettings() {
     borderColor: blockBorderColor.value,
     borderWidth: blockBorderWidth.value,
     borderStyle: blockBorderStyle.value,
-  });
+  };
+}
+
+function saveBlockSettings() {
+  updateBlockData(editingBlock.value, blockSettingsPayload());
+  commitEditSession();
   showBlockSettings.value = false;
   editingBlock.value = null;
 }
 
 function cancelBlockSettings() {
+  revertEditSession();
   showBlockSettings.value = false;
   editingBlock.value = null;
 }
 
 function editBlock(blockId) {
+  finishActiveEdit();
   editingBlock.value = blockId;
   const block = emailBlocks.value.find(b => b.id === blockId);
   if (block) {
@@ -2184,6 +2417,7 @@ function editBlock(blockId) {
       // Preload current image and spacing settings
       imageCropSrc.value = block.data?.src || null;
       imageFullWidth.value = block.data?.fullWidth || false;
+      loadImageSettings(block.data);
       originalImageFile.value = null; // No original file when editing existing image
       imageCropModified.value = false;
       enableCropTool.value = false; // Disable crop tool by default when editing
@@ -2192,42 +2426,18 @@ function editBlock(blockId) {
       showImageUpload.value = true;
     } else if (block.type === 'button') {
       // Pre-populate button editor with current values
-      buttonText.value = block.data.text || 'Click Here';
-      buttonUrl.value = block.data.url || '#';
-      buttonTextColor.value = block.data.color || '#ffffff';
-      buttonBackground.value = block.data.buttonBackground || '#c8102e';
+      loadButtonEditor(block.data);
       showButtonEditor.value = true;
     } else if (block.type === 'columns') {
-      // Initialize columns editor state from block
-      const data = block.data || { count: 2, gap: '20px', columns: [{ content: '<p>Column 1 content</p>' }, { content: '<p>Column 2 content</p>' }] };
-      // Enforce exactly 2 columns in the editor
-      columnCount.value = 2;
-      columnGap.value = data.gap || '20px';
-      const cols = Array.isArray(data.columns) ? data.columns : [];
-      const mapped = cols.map((c, i) => (c && c.content) ? c.content : `<p>Column ${i + 1} content</p>`);
-      // Ensure exactly two slots
-      columnsContent.value = [
-        mapped[0] ?? '<p>Column 1 content</p>',
-        mapped[1] ?? '<p>Column 2 content</p>',
-      ];
-      showColumnEditor.value = true;
-    } else if (block.type === 'tablelist') {
-      // Initialize table list editor state from block
-      tableListRowCount.value = block.data?.rowCount || 3;
-      tableListGap.value = block.data?.gap || '10px';
-      tableListMaxHeight.value = block.data?.maxHeight || '60px';
-      tableListCol1Width.value = block.data?.col1Width || '50%';
-      tableListCol2Width.value = block.data?.col2Width || '50%';
-      showTableListEditor.value = true;
+      openColumnsEditor(block);
     } else if (block.type === 'text') {
       // Use EmailEditor in a modal for text blocks
       textModalContent.value = block.data?.content || block.content || '';
       showTextEditor.value = true;
     } else if (block.type === 'heading') {
-      // Use EmailEditor in a modal for heading blocks
-      textModalContent.value = block.data?.content || block.content || '';
-      showTextEditor.value = true;
+      openHeadingEditor(block);
     } else if (block.type === 'header') {
+      headerTab.value = 'content';
       headerTitle.value = block.data?.title || '';
       headerSubtitle.value = block.data?.subtitle || '';
       headerTitleSize.value = block.data?.titleSize || '28px';
@@ -2243,11 +2453,144 @@ function editBlock(blockId) {
       showHeaderEditor.value = true;
     } else if (block.type === 'footer') {
       footerContent.value = block.data?.content || 'Thanks for reading! Forward this to someone who might find it useful.';
-      footerCopyright.value = block.data?.copyright || '2025 Your Company Name. All rights reserved.';
+      footerCopyright.value = block.data?.copyright || '{{ current_year }} UH Population Health. All rights reserved.';
       footerTextColor.value = block.data?.textColor || '#ffffff';
       showFooterEditor.value = true;
+    } else if (block.type === 'divider') {
+      dividerStyle.value = block.data?.style || 'solid';
+      dividerColor.value = block.data?.color || '#e5e7eb';
+      dividerThickness.value = parseInt(block.data?.thickness, 10) || 1;
+      dividerWidth.value = parseInt(block.data?.width, 10) || 100;
+      showLineEditor.value = 'divider';
+    } else if (block.type === 'spacer') {
+      spacerHeight.value = parseInt(block.data?.height, 10) || 20;
+      showLineEditor.value = 'spacer';
     }
   }
+}
+
+// Block Settings spacing presets. Values are CSS shorthand (vertical horizontal).
+const marginCustom = ref(false);
+const paddingCustom = ref(false);
+const spacingFields = [
+  {
+    key: 'margin', label: 'Space outside the block', model: blockMargin, custom: marginCustom,
+    placeholder: 'e.g. 0, 10px, 10px 20px', help: 'CSS margin: top right bottom left',
+    presets: [{ label: 'None', value: '0' }, { label: 'S', value: '8px 0' }, { label: 'M', value: '16px 0' }, { label: 'L', value: '32px 0' }],
+  },
+  {
+    key: 'padding', label: 'Space inside the block', model: blockPadding, custom: paddingCustom,
+    placeholder: 'e.g. 15px 35px', help: 'CSS padding: top right bottom left',
+    presets: [{ label: 'None', value: '0' }, { label: 'S', value: '8px 16px' }, { label: 'M', value: '15px 35px' }, { label: 'L', value: '30px 50px' }],
+  },
+];
+
+// ---- Heading editor: plain text, level, alignment, colour ------------------
+const showHeadingEditor = ref(false);
+const headingText = ref('');
+const headingLevel = ref(2);
+const headingAlign = ref('left');
+const headingColor = ref('#333333');
+const headingHasFormatting = ref(false);
+const HEADING_SIZES = { 1: '28px', 2: '22px', 3: '18px' };
+
+function openHeadingEditor(block) {
+  const raw = String(block.data?.content || '');
+  const tmp = document.createElement('div');
+  tmp.innerHTML = raw;
+  headingText.value = (tmp.textContent || '').trim();
+  // Formatting the plain form would drop (links, bold, line breaks...)
+  headingHasFormatting.value = /<(a|strong|b|em|i|u|s|span|br|sub|sup|mark)\b/i.test(raw);
+  const tagLevel = raw.match(/<h([1-6])\b/i)?.[1];
+  headingLevel.value = Math.min(3, Number(block.data?.level || tagLevel || 2));
+  headingAlign.value = block.data?.align || raw.match(/text-align\s*:\s*(left|center|right)/i)?.[1] || 'left';
+  headingColor.value = block.data?.color || '#333333';
+  showHeadingEditor.value = true;
+}
+
+function cancelHeadingEdit() {
+  revertEditSession();
+  showHeadingEditor.value = false;
+  editingBlock.value = null;
+}
+
+function headingPayload() {
+  // Compare with the block as it was when the editor opened (live preview may have changed it)
+  const blk = editSessionOriginal(editingBlock.value) || emailBlocks.value.find(b => b.id === editingBlock.value);
+  const levelChanged = Number(blk?.data?.level || 2) !== Number(headingLevel.value);
+  const escaped = headingText.value
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return {
+    content: escaped || 'Heading',
+    level: Number(headingLevel.value),
+    align: headingAlign.value,
+    color: headingColor.value,
+    // keep a custom size unless the level changed
+    ...(levelChanged || !blk?.data?.fontSize ? { fontSize: HEADING_SIZES[headingLevel.value] } : { fontSize: blk.data.fontSize }),
+  };
+}
+
+function saveHeadingChanges() {
+  updateBlockData(editingBlock.value, headingPayload());
+  commitEditSession();
+  showHeadingEditor.value = false;
+  editingBlock.value = null;
+}
+
+// Headings with links/bold: open the full rich-text editor instead
+function editHeadingWithFormatting() {
+  const blk = emailBlocks.value.find(b => b.id === editingBlock.value);
+  showHeadingEditor.value = false;
+  textModalContent.value = blk?.data?.content || blk?.content || '';
+  showTextEditor.value = true;
+}
+
+// Header editor tabs and logo drop
+const headerTab = ref('content');
+const headerLogoDragOver = ref(false);
+function onHeaderLogoDrop(event) {
+  headerLogoDragOver.value = false;
+  const file = event.dataTransfer?.files?.[0];
+  if (file && file.type.startsWith('image/')) {
+    handleHeaderLogoUpload({ target: { files: [file] } });
+  }
+}
+
+// Divider / Spacer editor state ('divider' | 'spacer' | null)
+const showLineEditor = ref(null);
+const dividerStyle = ref('solid');
+const dividerColor = ref('#e5e7eb');
+const dividerThickness = ref(1);
+const dividerWidth = ref(100);
+const spacerHeight = ref(20);
+
+function cancelLineEdit() {
+  revertEditSession();
+  showLineEditor.value = null;
+  editingBlock.value = null;
+}
+
+function linePayload() {
+  if (showLineEditor.value === 'divider') {
+    return {
+      style: dividerStyle.value,
+      color: dividerColor.value,
+      thickness: `${Math.min(Math.max(Number(dividerThickness.value) || 1, 1), 10)}px`,
+      width: `${Math.min(Math.max(Number(dividerWidth.value) || 100, 10), 100)}%`,
+    };
+  }
+  if (showLineEditor.value === 'spacer') {
+    return { height: `${Math.min(Math.max(Number(spacerHeight.value) || 20, 4), 200)}px` };
+  }
+  return null;
+}
+
+function saveLineChanges() {
+  const payload = linePayload();
+  if (payload) updateBlockData(editingBlock.value, payload);
+  commitEditSession();
+  showLineEditor.value = null;
+  editingBlock.value = null;
 }
 
 function updateBlockData(blockId, newData) {
@@ -2301,24 +2644,10 @@ function extractImageUrls(block) {
   
   // Check for columns with nested items
   if (block.type === 'columns' && block.data?.columns) {
-    const cols = normalizeColumnsItems(block.data.columns);
+    const cols = normalizeCells(block.data);
     cols.forEach(col => {
       if (col.items) {
         col.items.forEach(item => {
-          if (item.type === 'image' && item.data?.src) {
-            urls.push(item.data.src);
-          }
-        });
-      }
-    });
-  }
-  
-  // Check for table list with nested items
-  if (block.type === 'tablelist' && block.data?.rows) {
-    const rows = normalizeTableListRows(block.data.rows);
-    rows.forEach(row => {
-      if (row.items) {
-        row.items.forEach(item => {
           if (item.type === 'image' && item.data?.src) {
             urls.push(item.data.src);
           }
@@ -2437,6 +2766,8 @@ function toggleCropTool() {
 }
 
 async function cropAndSaveImage() {
+  imageError.value = '';
+  imageSaving.value = true;
   try {
     let blob;
     
@@ -2460,6 +2791,12 @@ async function cropAndSaveImage() {
     } else if (originalImageFile.value) {
       // New upload without crop modifications - use original file
       blob = originalImageFile.value;
+    } else if (imageCropSrc.value && !/^data:/i.test(imageCropSrc.value)) {
+      // Existing (or pasted) image, not re-cropped: keep its URL. Re-encoding it
+      // re-uploaded an identical copy and failed for images on other sites.
+      applyImageData({ src: imageCropSrc.value, ...imageSettingsData() });
+      closeImageEditorAfterSave();
+      return;
     } else if (imageCropSrc.value) {
       // Editing existing image without crop - convert current image to blob
       const canvas = imageCropper.value?.getCroppedCanvas({ 
@@ -2514,36 +2851,34 @@ async function cropAndSaveImage() {
       // Fallback normalization to absolute URL
       url = `${window.location.origin}${url}`;
     }
-    if (editingTableListNested.value) {
-      const { blockId, rowIdx, itemIndex } = editingTableListNested.value;
-      updateTableListItem(blockId, rowIdx, itemIndex, {
-        src: url,
-        width: '100%',
-        height: 'auto',
-        fullWidth: imageFullWidth.value,
-      });
-    } else if (editingNested.value) {
-      const { blockId, colIdx, itemIndex } = editingNested.value;
-      updateNestedItem(blockId, colIdx, itemIndex, {
-        src: url,
-        width: '100%',
-        height: 'auto',
-        fullWidth: imageFullWidth.value,
-      });
-    } else {
-      updateBlockData(editingBlock.value, {
-        src: url,
-        width: '100%',
-        height: 'auto',
-        fullWidth: imageFullWidth.value,
-      });
-    }
+    applyImageData({ src: url, ...imageSettingsData() });
+    closeImageEditorAfterSave();
+  } catch (e) {
+    imageError.value = "Couldn't save the image. Check your connection and try again.";
+  } finally {
+    imageSaving.value = false;
+  }
+}
 
+// Write data to the block (or nested column / table-list item) being edited
+function applyImageData(data) {
+  applyToEditTarget(data);
+}
+function applyToEditTarget(data) {
+  if (editingNested.value) {
+    const { blockId, colIdx, itemIndex } = editingNested.value;
+    updateNestedItem(blockId, colIdx, itemIndex, data);
+  } else {
+    updateBlockData(editingBlock.value, data);
+  }
+}
+
+function closeImageEditorAfterSave() {
+  try {
     // Close modal and reset all states
     showImageUpload.value = false;
     imageCropSrc.value = null;
     editingNested.value = null;
-    editingTableListNested.value = null;
     imageCropModified.value = false;
     enableCropTool.value = false;
     cropPreviewSrc.value = null;
@@ -2554,8 +2889,30 @@ async function cropAndSaveImage() {
       imageFileInput.value.value = '';
     }
   } catch (e) {
-    // No-op; could add user feedback here
+    // ignore
   }
+}
+
+// Drag-and-drop / pasted URL for the image dialog
+function onImageDrop(event) {
+  imageDragOver.value = false;
+  const file = event.dataTransfer?.files?.[0];
+  if (file && file.type.startsWith('image/')) {
+    handleImageUpload({ target: { files: [file] } });
+  }
+}
+
+function useImageUrl() {
+  const url = imageUrlInput.value.trim();
+  if (!/^https?:\/\//i.test(url)) {
+    imageError.value = 'Enter an image address starting with https://';
+    return;
+  }
+  imageError.value = '';
+  originalImageFile.value = null;
+  imageCropModified.value = false;
+  enableCropTool.value = false;
+  imageCropSrc.value = url;
 }
 
 // Handle header logo upload
@@ -2659,7 +3016,7 @@ function selectLogoFromLibrary(logo) {
 
 async function deleteLogoFromLibrary(logo) {
   if (!logo || !logo.filename) return;
-  if (!confirm(`Delete logo "${logo.filename}"?`)) return;
+  if (!(await confirmDialog(`Delete logo "${logo.filename}"? Emails already sent keep their copy.`, { danger: true, title: 'Delete logo', confirmText: 'Delete' }))) return;
   try {
     const csrf = document.head.querySelector('meta[name="csrf-token"]')?.content;
     await axios.delete(window.asset(`api/newsletter/logos/${encodeURIComponent(logo.filename)}`), {
@@ -2671,12 +3028,13 @@ async function deleteLogoFromLibrary(logo) {
     await fetchHeaderLogos();
   } catch (e) {
     console.error('Failed to delete logo', e);
+    toast('The logo could not be deleted.', { variant: 'error' });
   }
 }
 
 async function renameLogoFromLibrary(logo) {
   if (!logo || !logo.filename) return;
-  const newName = prompt('Enter new filename (with or without extension):', logo.filename);
+  const newName = await promptDialog('New file name (the extension is optional).', { title: 'Rename logo', defaultValue: logo.filename, required: true, confirmText: 'Rename' });
   if (!newName || newName === logo.filename) return;
   try {
     const csrf = document.head.querySelector('meta[name="csrf-token"]')?.content;
@@ -2689,6 +3047,7 @@ async function renameLogoFromLibrary(logo) {
     await fetchHeaderLogos();
   } catch (e) {
     console.error('Failed to rename logo', e);
+    toast(e.response?.data?.message || 'The logo could not be renamed.', { variant: 'error' });
   }
 }
 
@@ -2697,7 +3056,6 @@ function closeImageEditor() {
   imageCropSrc.value = null;
   editingBlock.value = null;
   editingNested.value = null;
-  editingTableListNested.value = null;
   imageCropModified.value = false;
   enableCropTool.value = false;
   cropPreviewSrc.value = null;
@@ -2792,10 +3150,10 @@ function execTextCmd(blockId, command) {
   }
 }
 
-function setTextLink(blockId) {
+async function setTextLink(blockId) {
   const ed = blockEditors.value[blockId];
   if (!ed) return;
-  const url = window.prompt('Enter URL');
+  const url = await promptDialog('Link address', { title: 'Insert link', inputType: 'url', placeholder: 'https://' });
   if (url) {
     ed.chain().focus().extendMarkRange('link').setLink({ href: url }).run();
   }
@@ -2812,6 +3170,8 @@ function openPreview() {
 }
 function closePreview() {
   showPreview.value = false;
+  previewResizeObserver?.disconnect();
+  previewResizeObserver = null;
 }
 function handlePreviewBackdropClick(event) {
   if (event.target === event.currentTarget) {
@@ -2824,35 +3184,60 @@ const buttonText = ref('');
 const buttonUrl = ref('');
 const buttonTextColor = ref('#ffffff');
 const buttonBackground = ref('#c8102e');
+const buttonAlign = ref('center');
+const buttonRadius = ref('25px');
+const buttonFullWidth = ref(false);
+const BUTTON_SHAPES = [
+  { label: 'Pill', value: '25px' },
+  { label: 'Rounded', value: '6px' },
+  { label: 'Square', value: '0' },
+];
+
+function loadButtonEditor(data = {}) {
+  data = normalizeButtonData(data || {});
+  buttonText.value = data?.text || 'Click Here';
+  buttonUrl.value = data?.url || '#';
+  buttonTextColor.value = data?.color || '#ffffff';
+  buttonBackground.value = data?.buttonBackground || data?.background || '#c8102e';
+  buttonAlign.value = data?.align || 'center';
+  buttonRadius.value = data?.borderRadius ?? '25px';
+  buttonFullWidth.value = !!data?.fullWidth;
+}
+
+function buttonEditorData() {
+  return {
+    text: buttonText.value,
+    url: buttonUrl.value.trim(),
+    color: buttonTextColor.value,
+    buttonBackground: buttonBackground.value,
+    align: buttonAlign.value,
+    borderRadius: buttonRadius.value,
+    fullWidth: buttonFullWidth.value,
+  };
+}
+
+// Shown under the link field; a warning, not a block on saving
+const buttonUrlWarning = computed(() => {
+  const url = (buttonUrl.value || '').trim();
+  if (!url || url === '#') return "This button doesn't link anywhere yet.";
+  if (!/^(https?:\/\/|mailto:|tel:|\{\{)/i.test(url)) return 'Links usually start with https:// (or mailto: for email).';
+  return '';
+});
+
+function cancelButtonEdit() {
+  revertEditSession();
+  showButtonEditor.value = false;
+  editingBlock.value = null;
+  editingNested.value = null;
+}
 
 function saveButtonChanges() {
-  if (editingTableListNested.value) {
-    const { blockId, rowIdx, itemIndex } = editingTableListNested.value;
-    updateTableListItem(blockId, rowIdx, itemIndex, {
-      text: buttonText.value,
-      url: buttonUrl.value,
-      color: buttonTextColor.value,
-      buttonBackground: buttonBackground.value,
-    });
-    showButtonEditor.value = false;
-    editingTableListNested.value = null;
-  } else if (editingNested.value) {
-    const { blockId, colIdx, itemIndex } = editingNested.value;
-    updateNestedItem(blockId, colIdx, itemIndex, {
-      text: buttonText.value,
-      url: buttonUrl.value,
-      color: buttonTextColor.value,
-      buttonBackground: buttonBackground.value,
-    });
+  applyToEditTarget(buttonEditorData());
+  commitEditSession();
+  if (editingNested.value) {
     showButtonEditor.value = false;
     editingNested.value = null;
   } else {
-    updateBlockData(editingBlock.value, {
-      text: buttonText.value,
-      url: buttonUrl.value,
-      color: buttonTextColor.value,
-      buttonBackground: buttonBackground.value,
-    });
     showButtonEditor.value = false;
     editingBlock.value = null;
   }
@@ -2871,16 +3256,40 @@ function adjustColumnsLength(newCount) {
   }
 }
 
-function saveColumnChanges() {
-  // Only update spacing (gap). Content is edited directly on canvas.
-  updateBlockData(editingBlock.value, {
+function columnsPayload() {
+  // The grid's look, plus its shape when the dialog's column / row count differs
+  // from the block's current shape. Cells are reshaped from the block as it is
+  // NOW: blocks added and grid buttons used on the canvas while the settings are
+  // open must not be overwritten when the settings save.
+  const blk = emailBlocks.value.find(b => b.id === editingBlock.value);
+  const cols = Math.min(MAX_COLS, Math.max(1, Number(columnCount.value) || 1));
+  const rows = Math.min(30, Math.max(1, parseInt(gridRowCount.value, 10) || 1));
+  const current = gridShape(blk?.data || {});
+  const shape = current.cols === cols && current.rows === rows
+    ? {}
+    : { cols, rowCount: rows, columns: reshapeCells(blk?.data || {}, cols, rows) };
+  const keepWidths = Array.isArray(blk?.data?.widths) && blk.data.widths.length === cols;
+  return {
+    ...shape,
     gap: columnGap.value,
-  });
+    ratio: cols === 2 ? columnLayout.value : 'equal',
+    widths: keepWidths && cols === 2 && columnLayout.value === (blk.data.ratio || '50-50') ? blk.data.widths : undefined,
+    stackOnMobile: columnStack.value,
+    rowLines: gridRowLines.value,
+    align: gridAlign.value,
+    valign: gridValign.value,
+  };
+}
+
+function saveColumnChanges() {
+  updateBlockData(editingBlock.value, columnsPayload());
+  commitEditSession();
   showColumnEditor.value = false;
   editingBlock.value = null;
 }
 
 function cancelColumnEdit() {
+  revertEditSession();
   showColumnEditor.value = false;
   editingBlock.value = null;
 }
@@ -2888,20 +3297,16 @@ function cancelColumnEdit() {
 // Text editor save/cancel handlers
 function saveTextChanges() {
   // Save EmailEditor modal content. If text block, also save background and padding.
-  if (editingTableListNested.value) {
-    const { blockId, rowIdx, itemIndex } = editingTableListNested.value;
-    const nested = getTableListItem(blockId, rowIdx, itemIndex);
-    const isText = nested?.type === 'text';
-    const payload = {
-      content: textModalContent.value,
-    };
-    if (isText) {
-      payload.padding = '15px 35px';
-    }
-    updateTableListItem(blockId, rowIdx, itemIndex, payload);
-    showTextEditor.value = false;
-    editingTableListNested.value = null;
-  } else if (editingNested.value) {
+  // (commitEditSession runs below, after the content is written)
+  saveTextChangesInner();
+  commitEditSession();
+  showTextEditor.value = false;
+  editingBlock.value = null;
+  editingNested.value = null;
+}
+
+function saveTextChangesInner() {
+  if (editingNested.value) {
     const { blockId, colIdx, itemIndex } = editingNested.value;
     const nested = getNestedItem(blockId, colIdx, itemIndex);
     const isText = nested?.type === 'text';
@@ -2934,10 +3339,10 @@ function saveTextChanges() {
 }
 
 function cancelTextEdit() {
+  revertEditSession();
   showTextEditor.value = false;
   editingBlock.value = null;
   editingNested.value = null;
-  editingTableListNested.value = null;
 }
 
 // Modal backdrop click handler
@@ -2948,27 +3353,319 @@ function handleModalBackdropClick(event) {
 }
 
 // Add keyboard event listener for ESC key
-function handleKeydown(event) {
-  if (event.key === 'Escape') {
-    if (showTextEditor.value) cancelTextEdit();
-    if (showPreview.value) closePreview();
-    if (showSourceEditor.value) cancelSourceEdit();
+// Dialogs in stacking order (topmost first) with the action that cancels each.
+// Escape cancels only the topmost one, so the logo library closes before the
+// header editor underneath it.
+const dialogStack = [
+  [showLogoLibrary, () => closeLogoLibrary()],
+  [showImageUpload, () => closeImageEditor()],
+  [showHeaderEditor, () => cancelHeaderEdit()],
+  [showFooterEditor, () => cancelFooterEdit()],
+  [showButtonEditor, () => cancelButtonEdit()],
+  [showLineEditor, () => cancelLineEdit()],
+  [showHeadingEditor, () => cancelHeadingEdit()],
+  [showBlockSettings, () => cancelBlockSettings()],
+  [showColumnEditor, () => cancelColumnEdit()],
+  [showTextEditor, () => cancelTextEdit()],
+  [showSourceEditor, () => cancelSourceEdit()],
+  [showPreview, () => closePreview()],
+];
+// ---- Settings panel + live preview -------------------------------------------
+// From 1024px wide, block editors open in the left sidebar (the "panel") instead
+// of a modal, so the email stays visible. In both modes an editor previews its
+// changes on the canvas as you make them: Save keeps them as one undo step,
+// Cancel puts the block back as it was. The image editor (cropper, upload) and
+// the Source / Preview / logo library dialogs always stay modal.
+const panelMode = ref(false);
+const panelEl = ref(null);
+const panelTarget = computed(() => (panelMode.value && panelEl.value ? panelEl.value : 'body'));
+const PANEL_EDITORS = {
+  text: { open: showTextEditor, save: () => saveTextChanges(), payload: () => ({ content: textModalContent.value }) },
+  heading: { open: showHeadingEditor, save: () => saveHeadingChanges(), payload: () => headingPayload() },
+  button: { open: showButtonEditor, save: () => saveButtonChanges(), payload: () => buttonEditorData() },
+  header: { open: showHeaderEditor, save: () => saveHeaderChanges(), payload: () => headerPayload() },
+  footer: { open: showFooterEditor, save: () => saveFooterChanges(), payload: () => footerPayload() },
+  line: { open: showLineEditor, save: () => saveLineChanges(), payload: () => linePayload() },
+  settings: { open: showBlockSettings, save: () => saveBlockSettings(), payload: () => blockSettingsPayload() },
+  columns: { open: showColumnEditor, save: () => saveColumnChanges(), payload: () => columnsPayload() },
+};
+const PANEL_TITLES = { text: 'Text', heading: 'Heading', button: 'Button', header: 'Header', footer: 'Footer', line: 'Divider / Spacer', settings: 'Block settings', columns: 'Columns' };
+// Editors that stay modal even in panel mode (they still preview live)
+const MODAL_EDITORS = ['text'];
+const activeEditorKey = computed(() => Object.keys(PANEL_EDITORS).find((k) => !!PANEL_EDITORS[k].open.value) || null);
+const panelOpen = computed(() => panelMode.value && !!activeEditorKey.value && !MODAL_EDITORS.includes(activeEditorKey.value));
+const panelTitle = computed(() => {
+  const k = activeEditorKey.value;
+  if (k === 'line') return showLineEditor.value === 'spacer' ? 'Spacer' : 'Divider';
+  return PANEL_TITLES[k] || '';
+});
+// ---- Drawer mode for the left panel ----------------------------------------
+// The left panel (block list, or a block's settings) sits beside the canvas only
+// when there is room for it AND the email at full width. Otherwise it becomes a
+// drawer that slides in from the left edge of the window, over the app's
+// navigation, so the email keeps its real width and stays visible while editing.
+const CANVAS_NEEDS = EMAIL_WIDTH + 60 + 48; // email + toolbar gutter + canvas padding
+const builderWidth = ref(0);
+const mdUp = ref(false);
+const paletteDrawerOpen = ref(false);
+const paletteToggleEl = ref(null);
+const drawerMode = computed(() => {
+  if (!mdUp.value || !builderWidth.value) return false;
+  const leftWidth = panelOpen.value ? 400 : 240;
+  return builderWidth.value < leftWidth + CANVAS_NEEDS;
+});
+// The left column is shown as a drawer right now
+const drawerVisible = computed(() => drawerMode.value && (panelOpen.value || paletteDrawerOpen.value));
+function openPaletteDrawer() {
+  paletteDrawerOpen.value = true;
+  nextTick(() => document.querySelector('[data-builder-sidebar] button[data-block-type]')?.focus());
+}
+function closePaletteDrawer({ restoreFocus = true } = {}) {
+  if (!paletteDrawerOpen.value) return;
+  paletteDrawerOpen.value = false;
+  if (restoreFocus) nextTick(() => paletteToggleEl.value?.focus());
+}
+let builderResizeObserver = null;
+let mdMedia = null;
+const onMdChange = () => { mdUp.value = !!mdMedia?.matches; };
+onMounted(() => {
+  mdMedia = window.matchMedia('(min-width: 768px)');
+  onMdChange();
+  mdMedia.addEventListener?.('change', onMdChange);
+  if (builderRootEl.value && typeof ResizeObserver !== 'undefined') {
+    builderResizeObserver = new ResizeObserver(([entry]) => { builderWidth.value = Math.round(entry.contentRect.width); });
+    builderResizeObserver.observe(builderRootEl.value);
+  }
+});
+onBeforeUnmount(() => {
+  builderResizeObserver?.disconnect();
+  mdMedia?.removeEventListener?.('change', onMdChange);
+});
+// Leaving drawer mode (window got wider) closes the block-list drawer
+watch(drawerMode, (on) => { if (!on) paletteDrawerOpen.value = false; });
+
+const isPanelDialog = (openRef) => panelMode.value
+  && Object.entries(PANEL_EDITORS).some(([key, e]) => e.open === openRef && !MODAL_EDITORS.includes(key));
+
+// Top-level block the open editor works on (nested items belong to their block)
+function editTargetBlockId() {
+  return editingNested.value?.blockId || editingBlock.value || null;
+}
+
+// The block as it was when the editor opened
+function editSessionOriginal(blockId) {
+  if (!editSession || !blockId) return null;
+  return JSON.parse(editSession.before).find((b) => b.id === blockId) || null;
+}
+
+function startEditSession() {
+  editSession = { before: snapshotBlocks(), lastPayload: undefined };
+  editSessionActive.value = true;
+}
+
+// Keep the live changes: one undo step for the whole edit
+function commitEditSession() {
+  if (!editSession) return;
+  editSession = null;
+  editSessionActive.value = false;
+  updateContent();
+}
+
+// Put the blocks back as they were when the editor opened
+function revertEditSession() {
+  if (!editSession) return;
+  const before = editSession.before;
+  editSession = null;
+  editSessionActive.value = false;
+  if (before === snapshotBlocks()) return;
+  restoringHistory = true;
+  try {
+    emailBlocks.value = JSON.parse(before);
+    updateContent();
+  } finally {
+    restoringHistory = false;
+    lastSnapshot = before;
   }
 }
+
+// Save whatever editor is open (used before opening another one)
+function finishActiveEdit() {
+  const key = activeEditorKey.value;
+  if (key) PANEL_EDITORS[key].save();
+}
+
+// Editor opened / closed. Sync, so the session exists before any change.
+watch(activeEditorKey, (key, prev) => {
+  if (key && !prev) startEditSession();
+  else if (!key && prev) commitEditSession(); // closed some other way: keep the changes
+}, { flush: 'sync' });
+
+// Live preview: apply the open editor's values whenever they change
+const livePayload = computed(() => {
+  const key = activeEditorKey.value;
+  if (!key) return null;
+  try {
+    const p = PANEL_EDITORS[key].payload();
+    return p ? JSON.stringify(p) : null;
+  } catch (e) {
+    return null;
+  }
+});
+watch(livePayload, (json) => {
+  if (!json || !editSession) return;
+  // The first value is what the editor loaded: nothing to apply yet
+  if (editSession.lastPayload === undefined) { editSession.lastPayload = json; return; }
+  if (json === editSession.lastPayload) return;
+  editSession.lastPayload = json;
+  applyToEditTarget(JSON.parse(json));
+});
+
+// When a block's settings open in the panel, make sure the whole builder is on
+// screen: otherwise the panel's lower part (its Save / Apply buttons) can sit
+// below the window (or under a sticky bar, if a page has one).
+const builderRootEl = ref(null);
+function revealBuilder() {
+  const el = builderRootEl.value;
+  if (!el) return;
+  const r = el.getBoundingClientRect();
+  const bar = document.querySelector('[data-campaign-action-bar]')?.getBoundingClientRect();
+  const bottomLimit = bar && bar.top < window.innerHeight ? bar.top - 8 : window.innerHeight - 8;
+  const scroller = el.closest('main') || document.scrollingElement;
+  const topLimit = scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top;
+  if (r.top < topLimit || r.bottom > bottomLimit) {
+    el.scrollIntoView({ block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  }
+}
+
+// In panel mode, focus the panel's first field when an editor opens
+watch(activeEditorKey, async (key, prev) => {
+  if (!key || key === prev || !panelMode.value) return;
+  await nextTick();
+  if (!MODAL_EDITORS.includes(key)) revealBuilder();
+  const panel = panelEl.value;
+  if (!panel || panel.contains(document.activeElement)) return;
+  const field = focusableIn(panel).find((x) => /^(INPUT|TEXTAREA|SELECT)$/.test(x.tagName) && x.type !== 'file' && x.type !== 'color');
+  field?.focus({ preventScroll: true });
+});
+
+let panelMedia = null;
+const onPanelMediaChange = () => { panelMode.value = !!panelMedia?.matches; };
+onMounted(() => {
+  panelMedia = window.matchMedia('(min-width: 1024px)');
+  onPanelMediaChange();
+  panelMedia.addEventListener?.('change', onPanelMediaChange);
+});
+onBeforeUnmount(() => panelMedia?.removeEventListener?.('change', onPanelMediaChange));
+
+// Clicking a block in panel mode opens its settings (controls inside it keep
+// their own behaviour)
+function onBlockClick(event, block) {
+  selectBlock(block.id);
+  // Images and text edit in a modal: open it with Edit, a double-click or Enter
+  if (!panelMode.value || block.type === 'image' || block.type === 'text') return;
+  const t = event.target;
+  if (t instanceof Element && t.closest('button, select, input, textarea, label, [role="toolbar"], [data-drag-handle]')) return;
+  if (activeEditorKey.value && editTargetBlockId() === block.id && !editingNested.value) return;
+  editBlock(block.id);
+}
+
+// Modal dialogs only: panel editors don't trap focus or block the canvas
+const anyDialogOpen = computed(() => dialogStack.some(([open]) => open.value && !isPanelDialog(open)));
+
+function topDialogElement() {
+  const all = [...document.querySelectorAll('[data-builder-dialog]')].filter((d) => !panelEl.value?.contains(d));
+  return all.length ? all[all.length - 1] : null;
+}
+
+function focusableIn(el) {
+  return [...el.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"], [tabindex]:not([tabindex="-1"])')]
+    .filter((x) => x.offsetParent !== null || x.getClientRects().length);
+}
+
+function handleKeydown(event) {
+  if (event.key === 'Escape') {
+    // The rich-text editor's own link/image dialogs handle their Escape first
+    if (event.defaultPrevented) return;
+    const top = dialogStack.find(([open]) => open.value);
+    if (top && isPanelDialog(top[0])) {
+      event.preventDefault();
+      finishActiveEdit();
+    } else if (top) {
+      event.preventDefault();
+      top[1]();
+    } else if (paletteDrawerOpen.value) {
+      event.preventDefault();
+      closePaletteDrawer();
+    } else if (selectedBlockId.value && !event.target?.closest?.('input, textarea, select, [contenteditable="true"]')) {
+      clearSelection();
+    }
+    return;
+  }
+  // Undo / redo, unless the user is typing in a field (which has its own undo)
+  const mod = event.metaKey || event.ctrlKey;
+  if (mod && !anyDialogOpen.value && !editSessionActive.value && /^[zy]$/i.test(event.key)) {
+    const t = event.target;
+    const typing = t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+    if (!typing) {
+      event.preventDefault();
+      if (event.key.toLowerCase() === 'y' || event.shiftKey) redo(); else undo();
+      return;
+    }
+  }
+  // Keep Tab focus inside the open dialog
+  if (event.key === 'Tab' && anyDialogOpen.value) {
+    const dialog = topDialogElement();
+    if (!dialog) return;
+    const items = focusableIn(dialog);
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (!dialog.contains(document.activeElement)) {
+      event.preventDefault();
+      first.focus();
+    } else if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+}
+
+// Move focus into a dialog when it opens, and back to where it was when it closes
+let focusBeforeDialog = null;
+watch(anyDialogOpen, async (open) => {
+  if (open) {
+    focusBeforeDialog = document.activeElement;
+    await nextTick();
+    const dialog = topDialogElement();
+    if (dialog && !dialog.contains(document.activeElement)) {
+      const items = focusableIn(dialog);
+      const field = items.find((x) => /^(INPUT|TEXTAREA|SELECT)$/.test(x.tagName) && x.type !== 'file') || items[0];
+      field?.focus();
+    }
+  } else if (focusBeforeDialog && document.contains(focusBeforeDialog)) {
+    focusBeforeDialog.focus();
+    focusBeforeDialog = null;
+  }
+});
 
 // Add event listeners when component mounts
 onMounted(() => {
   document.addEventListener('keydown', handleKeydown);
+  document.addEventListener('pointerdown', onDocumentPointerDown, true);
 });
 
 // Remove event listeners when component unmounts
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', handleKeydown);
+  document.removeEventListener('pointerdown', onDocumentPointerDown, true);
 });
 
 // Source editor overlay helpers
 function openSourceEditor() {
-  sourceContent.value = finalHtmlContent.value;
+  sourceContent.value = buildEmailDocument(true);
   showSourceEditor.value = true;
 }
 
@@ -2983,7 +3680,7 @@ function toggleSourceEditor() {
   if (showSourceEditor.value) {
     showSourceEditor.value = false;
   } else {
-    sourceContent.value = finalHtmlContent.value;
+    sourceContent.value = buildEmailDocument(true);
     showSourceEditor.value = true;
   }
 }
@@ -2996,16 +3693,265 @@ function applySourceChanges() {
       showSourceEditor.value = false;
       return;
     }
-    const blocks = parseHtmlIntoBlocks(html);
+    const blocks = blocksFromSource(html) || parseHtmlIntoBlocks(html);
     if (Array.isArray(blocks) && blocks.length > 0) {
       emailBlocks.value = blocks;
       updateContent();
     }
   } catch (e) {
-    // Optionally, show a toast/error. For now, do nothing.
+    console.error('Could not apply HTML source', e);
+    showNotice('Could not apply the HTML. Nothing was changed.');
   } finally {
     showSourceEditor.value = false;
   }
+}
+
+// Same markup, ignoring formatting whitespace between tags and attribute quoting
+function normalizeMarkup(html) {
+  const t = document.createElement('template');
+  t.innerHTML = html || '';
+  return t.innerHTML.replace(/>\s+</g, '><').replace(/\s+/g, ' ').trim();
+}
+
+// ---- Source -> blocks ----
+// Each block's HTML in the Source dialog follows a <!-- block:ID --> marker.
+//  - unchanged HTML: the block is kept exactly as it was;
+//  - edited HTML: the block keeps its type and settings, and the parts its
+//    editor controls (text, links, images, colours...) are read back from the
+//    edited HTML (readBlockFromHtml);
+//  - HTML without a marker (pasted, or a marker was deleted) is parsed into
+//    new blocks by parseHtmlIntoBlocks.
+// Returns null when the HTML is not built like this editor's email.
+function blocksFromSource(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const container = doc.querySelector('.newsletter-container');
+  if (!container) return null;
+
+  const byId = new Map(emailBlocks.value.map((b) => [b.id, b]));
+  const used = new Set();
+  const segments = [];
+  let current = { id: null, nodes: [] };
+  for (const node of container.childNodes) {
+    const marker = node.nodeType === Node.COMMENT_NODE && node.textContent.match(/^\s*block:(\S+)\s*$/);
+    if (marker) {
+      segments.push(current);
+      current = { id: marker[1], nodes: [] };
+    } else if (node.nodeType === Node.ELEMENT_NODE || (node.nodeType === Node.TEXT_NODE && node.textContent.trim())) {
+      current.nodes.push(node);
+    }
+  }
+  segments.push(current);
+
+  const nodeHtml = (n) => (n.nodeType === Node.ELEMENT_NODE ? n.outerHTML : `<p>${escapeSource(n.textContent.trim())}</p>`);
+  const result = [];
+  for (const seg of segments) {
+    if (!seg.nodes.length) continue; // marker with its HTML removed: the block was deleted
+    const original = seg.id && !used.has(seg.id) ? byId.get(seg.id) : null;
+    if (!original) {
+      result.push(...matchOrParse(seg.nodes.map(nodeHtml)));
+      continue;
+    }
+    used.add(seg.id);
+    // The block owns as many top-level elements as its own HTML has; anything
+    // after that (e.g. a marker was deleted) is treated as new content
+    const own = Math.max(1, elementCount(original.content));
+    const mine = seg.nodes.slice(0, own);
+    const extra = seg.nodes.slice(own);
+    const html = mine.map(nodeHtml).join('');
+    if (normalizeMarkup(html) === normalizeMarkup(original.content)) {
+      result.push(original);
+    } else {
+      result.push(readBlockFromHtml(original, html));
+    }
+    if (extra.length) result.push(...matchOrParse(extra.map(nodeHtml)));
+  }
+  return result;
+}
+
+function elementCount(html) {
+  const t = document.createElement('template');
+  t.innerHTML = html || '';
+  return t.content.children.length;
+}
+
+// Marker-less HTML: reuse any block whose HTML matches exactly, parse the rest
+function matchOrParse(htmlParts) {
+  const known = new Map();
+  for (const block of emailBlocks.value) {
+    const key = normalizeMarkup(block.content);
+    if (!known.has(key)) known.set(key, []);
+    known.get(key).push(block);
+  }
+  const out = [];
+  let changed = [];
+  const flush = () => { if (changed.length) out.push(...parseHtmlIntoBlocks(changed.join(''))); changed = []; };
+  for (const part of htmlParts) {
+    const match = known.get(normalizeMarkup(part));
+    if (match?.length) { flush(); out.push(match.shift()); } else changed.push(part);
+  }
+  flush();
+  return out;
+}
+
+// One property from an element's style attribute, as written (colours stay hex)
+function styleOf(el, prop) {
+  const m = (el?.getAttribute?.('style') || '').match(new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`, 'i'));
+  return m ? m[1].trim() : undefined;
+}
+// Undo the Format button's line breaks and indentation in read-back HTML
+const tidyHtml = (html) => String(html ?? '').replace(/\s*\n\s*/g, ' ').trim();
+const pick = (obj) => Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined && v !== null));
+
+// Reads the editor-controlled parts of a block back from its edited HTML.
+// Unknown or unreadable markup keeps the block's type with the HTML as written.
+function readBlockFromHtml(block, html) {
+  const t = document.createElement('template');
+  t.innerHTML = html;
+  const root = t.content.firstElementChild;
+  if (!root) return { ...block, content: html };
+  try {
+    const data = { ...(block.data || {}), ...readBlockData(block, root) };
+    return { ...block, data, content: getBlockHtml(block.type, data) };
+  } catch (e) {
+    console.warn('Kept edited HTML as written for block', block.id, e);
+    return { ...block, content: html };
+  }
+}
+
+function readBlockData(block, root) {
+  const old = block.data || {};
+  const wrapperBg = styleOf(root, 'background');
+  const common = pick({ blockBackground: wrapperBg !== undefined && (old.blockBackground || wrapperBg !== 'transparent') ? wrapperBg : undefined });
+  switch (block.type) {
+    case 'text':
+      return pick({
+        ...common,
+        content: tidyHtml(root.innerHTML),
+        padding: old.fullWidth ? undefined : styleOf(root, 'padding'),
+        fontSize: styleOf(root, 'font-size'),
+        lineHeight: styleOf(root, 'line-height'),
+        color: styleOf(root, 'color'),
+      });
+    case 'heading': {
+      const h = root.querySelector('h1, h2, h3, h4, h5, h6');
+      if (!h) return { ...common, content: tidyHtml(root.innerHTML) };
+      const align = styleOf(root, 'text-align');
+      return pick({
+        ...common,
+        content: tidyHtml(h.innerHTML),
+        level: Math.min(3, Number(h.tagName[1]) || old.level || 2),
+        fontSize: styleOf(h, 'font-size'),
+        color: styleOf(h, 'color'),
+        align: ['left', 'center', 'right'].includes(align) ? align : undefined,
+        padding: styleOf(root, 'padding'),
+      });
+    }
+    case 'button': {
+      const a = root.querySelector('a');
+      const align = styleOf(root, 'text-align');
+      return pick({
+        ...common,
+        text: a ? a.textContent.replace(/\s+/g, ' ').trim() : undefined,
+        url: a?.getAttribute('href') ?? undefined,
+        buttonBackground: a ? styleOf(a, 'background') : undefined,
+        color: a ? styleOf(a, 'color') : undefined,
+        borderRadius: a ? styleOf(a, 'border-radius') : undefined,
+        padding: a ? styleOf(a, 'padding') : undefined,
+        align: ['left', 'center', 'right'].includes(align) ? align : undefined,
+        fullWidth: a ? styleOf(a, 'display') === 'block' : undefined,
+      });
+    }
+    case 'image': {
+      const img = root.querySelector('img');
+      if (!img) return common; // still a placeholder
+      const link = img.closest('a');
+      return pick({
+        ...common,
+        src: img.getAttribute('src') || old.src,
+        alt: img.getAttribute('alt') ?? '',
+        link: link ? link.getAttribute('href') : '',
+      });
+    }
+    case 'header': {
+      const h1 = root.querySelector('h1');
+      const sub = h1 ? h1.nextElementSibling : root.querySelector('p');
+      const img = root.querySelector('img');
+      const logoLink = img?.closest('a');
+      return pick({
+        ...common,
+        title: h1 ? h1.textContent.replace(/\s+/g, ' ').trim() : '',
+        subtitle: sub && sub.tagName === 'P' ? sub.innerText?.trim() ?? sub.textContent.trim() : '',
+        textColor: styleOf(root, 'color'),
+        logo: img ? img.getAttribute('src') : '',
+        logoAlt: img ? img.getAttribute('alt') || '' : old.logoAlt,
+        logoUrl: logoLink ? logoLink.getAttribute('href') : (img ? '' : old.logoUrl),
+      });
+    }
+    case 'footer': {
+      const paras = [...root.children].filter((c) => c.tagName === 'P');
+      const linksP = paras.find((p) => p.querySelector('a'));
+      const copyP = paras.filter((p) => p !== linksP).pop();
+      const first = root.firstElementChild && root.firstElementChild.tagName === 'DIV' ? root.firstElementChild : null;
+      return pick({
+        ...common,
+        content: first ? tidyHtml(first.innerHTML) : old.content,
+        links: linksP ? [...linksP.querySelectorAll('a')].map((a) => ({ text: a.textContent.replace(/\s+/g, ' ').trim(), url: a.getAttribute('href') || '' })) : [],
+        copyright: copyP ? copyP.textContent.replace(/\s+/g, ' ').replace(/^\s*©\s*/, '').trim() : old.copyright,
+        textColor: styleOf(root, 'color'),
+      });
+    }
+    case 'divider': {
+      const border = styleOf(root, 'border-top') || '';
+      const [thickness, style, ...color] = border.split(/\s+/);
+      return pick({
+        thickness: /^\d/.test(thickness || '') ? thickness : undefined,
+        style: ['solid', 'dashed', 'dotted', 'double'].includes(style) ? style : undefined,
+        color: color.length ? color.join(' ') : undefined,
+        width: styleOf(root, 'width'),
+      });
+    }
+    case 'spacer':
+      return pick({ ...common, height: styleOf(root, 'height') });
+    case 'columns': {
+      const cells = normalizeCells(old);
+      // Cells in row order, from this block's own table (not nested tables)
+      const tds = [...root.querySelectorAll('table tr > td')].filter((td) => td.closest('table')?.parentElement === root);
+      return pick({
+        ...common,
+        padding: old.fullWidth ? undefined : styleOf(root, 'padding'),
+        // Old Table List HTML has "Cell N" placeholders in empty cells
+        columns: cells.map((cell, i) => ({ ...cell, items: readCellItems(cell.items, tds[i], /^Cell \d+$/) })),
+      });
+    }
+    default:
+      return {};
+  }
+}
+
+// A Columns / Table List cell: items whose HTML is unchanged are kept; when the
+// cell still has one element per item, each edited item keeps its type and is
+// read back like a block; otherwise the cell's HTML becomes text items.
+function readCellItems(items, cell, placeholderText = null) {
+  const list = Array.isArray(items) ? items : [];
+  if (!cell) return list;
+  const children = [...cell.children];
+  if (!children.length || (placeholderText && !list.length && placeholderText.test(cell.textContent.trim()))) return [];
+  const rendered = (it) => (it.type === 'text' && it.data ? getBlockHtml('text', { ...it.data, padding: '0' }) : (it.content || getBlockHtml(it.type || 'text', it.data || {})));
+  if (children.length === list.length) {
+    return list.map((it, i) => {
+      const html = children[i].outerHTML;
+      if (normalizeMarkup(html) === normalizeMarkup(rendered(it))) return it;
+      const read = readBlockFromHtml(it, html);
+      if (it.type === 'text') read.data = { ...read.data, padding: it.data?.padding ?? '0' };
+      return { ...read, content: getBlockHtml(read.type, read.data) };
+    });
+  }
+  return children.map((el) => ({
+    id: generateBlockId(),
+    type: 'text',
+    data: { content: el.outerHTML, padding: '0', fullWidth: false },
+    content: el.outerHTML,
+  }));
 }
 
 function cancelSourceEdit() {
@@ -3041,7 +3987,7 @@ onMounted(() => {
         isApplying.value = true;
         emailBlocks.value = blocks;
         dedupeAndNormalizeFooter();
-        isApplying.value = false;
+        isApplying.value = false; markBaseline();
         return;
       }
     } catch (e) {
@@ -3056,7 +4002,7 @@ onMounted(() => {
         isApplying.value = true;
         emailBlocks.value = blocks;
         dedupeAndNormalizeFooter();
-        isApplying.value = false;
+        isApplying.value = false; markBaseline();
         return;
       }
     } catch (e) {
@@ -3071,6 +4017,9 @@ onMounted(() => {
 watch(
   () => props.modelValue,
   (newVal) => {
+    // Our own update coming back: the blocks already match. Re-applying would
+    // rebuild every block and reset the undo baseline mid-edit.
+    if (typeof newVal === 'string' && newVal === lastEmittedStructure) return;
     const parsed = safeParseJson(newVal);
     if (applyStructure(parsed)) return;
     if (typeof props.initialHtml === 'string' && props.initialHtml.trim() !== '') {
@@ -3080,7 +4029,7 @@ watch(
           isApplying.value = true;
           emailBlocks.value = blocks;
           dedupeAndNormalizeFooter();
-          isApplying.value = false;
+          isApplying.value = false; markBaseline();
           return;
         }
       } catch (e) {
@@ -3094,7 +4043,7 @@ watch(
           isApplying.value = true;
           emailBlocks.value = blocks;
           dedupeAndNormalizeFooter();
-          isApplying.value = false;
+          isApplying.value = false; markBaseline();
         }
       } catch (e) {
         // ignore
@@ -3119,7 +4068,7 @@ watch(
           isApplying.value = true;
           emailBlocks.value = blocks;
           dedupeAndNormalizeFooter();
-          isApplying.value = false;
+          isApplying.value = false; markBaseline();
         }
       } catch (e) {
         // ignore
@@ -3135,8 +4084,8 @@ function stepHeaderFontSize(current, delta, min, max) {
   return Math.min(max, Math.max(min, base + delta)) + 'px';
 }
 
-function saveHeaderChanges() {
-  updateBlockData(editingBlock.value, {
+function headerPayload() {
+  return {
     title: headerTitle.value,
     subtitle: headerSubtitle.value,
     titleSize: headerTitleSize.value,
@@ -3149,28 +4098,40 @@ function saveHeaderChanges() {
     logoAlignment: headerLogoAlignment.value,
     logoSize: headerLogoSize.value,
     logoPadding: headerLogoPadding.value,
-  });
+  };
+}
+
+function saveHeaderChanges() {
+  updateBlockData(editingBlock.value, headerPayload());
+  commitEditSession();
   showHeaderEditor.value = false;
   editingBlock.value = null;
 }
 
 // Footer editor save/cancel
-function saveFooterChanges() {
-  updateBlockData(editingBlock.value, {
+function footerPayload() {
+  return {
     content: footerContent.value,
     textColor: footerTextColor.value,
     copyright: footerCopyright.value,
-  });
+  };
+}
+
+function saveFooterChanges() {
+  updateBlockData(editingBlock.value, footerPayload());
+  commitEditSession();
   showFooterEditor.value = false;
   editingBlock.value = null;
 }
 
 function cancelHeaderEdit() {
+  revertEditSession();
   showHeaderEditor.value = false;
   editingBlock.value = null;
 }
 
 function cancelFooterEdit() {
+  revertEditSession();
   showFooterEditor.value = false;
   editingBlock.value = null;
 }
@@ -3198,6 +4159,36 @@ function selectBlock(blockId) {
   selectedBlockId.value = blockId;
 }
 
+// Deselect, and move keyboard focus off the block so its toolbar hides too
+function clearSelection() {
+  selectedBlockId.value = null;
+  const active = document.activeElement;
+  if (active && emailCanvasRef.value?.contains(active)) active.blur();
+}
+
+// A press anywhere that isn't a block (empty canvas, the area around it, the
+// rest of the page) ends the selection. Dialogs, the app dialog/toasts and the
+// notice bar don't count, since they act on the selected block.
+function onDocumentPointerDown(event) {
+  const t = event.target;
+  if (!(t instanceof Element)) return;
+  if (paletteDrawerOpen.value && !t.closest('[data-builder-sidebar], [data-palette-toggle], [data-builder-dialog], [data-app-dialog]')) {
+    closePaletteDrawer({ restoreFocus: false });
+  }
+  if (panelOpen.value && !anyDialogOpen.value
+      && !t.closest('[data-builder-panel], [data-builder-popover], [data-builder-dialog], [data-app-dialog], [data-app-toast], [role="status"]')) {
+    // A press on the block being edited keeps editing; anywhere else saves it
+    const blockEl = t.closest('[data-block-id]');
+    const topBlock = blockEl && [...document.querySelectorAll('.email-canvas [data-block-id]')]
+      .find((b) => b.contains(blockEl) && !b.parentElement.closest('[data-block-id]'));
+    const editingInside = editingNested.value;
+    if (!(topBlock && topBlock.getAttribute('data-block-id') === editTargetBlockId() && !editingInside)) finishActiveEdit();
+  }
+  if (!selectedBlockId.value || anyDialogOpen.value) return;
+  if (t.closest('[data-block-id], [data-builder-dialog], [data-builder-panel], [data-builder-popover], [data-app-dialog], [data-app-toast], [role="status"]')) return;
+  clearSelection();
+}
+
 // Duplicate a block by id, inserting the clone after the original
 function duplicateBlock(blockId) {
   const index = emailBlocks.value.findIndex(b => b.id === blockId);
@@ -3211,6 +4202,7 @@ function duplicateBlock(blockId) {
 
 // Alias for removing a block
 function deleteBlock(blockId) {
+  if (activeEditorKey.value && editTargetBlockId() === blockId) finishActiveEdit();
   removeBlock(blockId);
 }
 
@@ -3225,6 +4217,8 @@ const personalizationTokens = [
   'last_name',
   'email',
   'organization',
+  'current_date',
+  'current_year',
 ];
 
 function insertPersonalizationToken(token) {
@@ -3255,12 +4249,52 @@ function insertTokenIntoEditor(token) {
 </script>
 
 <template>
-  <div class="flex h-screen bg-gray-50 dark:bg-gray-900 dark:text-gray-100">
+  <!-- Below md the block list sits above the canvas (as a scrolling row) so the
+       canvas gets the full width; from md up it is the side-by-side editor. -->
+  <!-- From md up the builder fills the window below the app header and above the
+       page's action bar, so its toolbar and block list stay in view -->
+  <!-- 7rem = app header (5rem) + gaps: the whole builder fits in the window when
+       scrolled into view (see the panel watcher), so its toolbar and panel buttons stay reachable -->
+  <div ref="builderRootEl" class="flex flex-col md:flex-row md:h-[calc(100vh-7rem)] md:min-h-[34rem] scroll-mt-2 bg-gray-50 dark:bg-gray-900 dark:text-gray-100">
     <!-- Left Sidebar - Blocks & Templates -->
-    <div class="w-50 bg-white border-r border-gray-200 flex flex-col dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100">
+    <!-- Drawer mode: fixed to the window's left edge (over the app navigation) so
+         the email keeps its full width; hidden until opened. Teleported to <body>
+         because the page content sits in a lower stacking context (z-10) than the
+         app's navigation (z-30), which would otherwise cover the drawer. -->
+    <Teleport to="body" :disabled="!drawerMode">
+    <div data-builder-sidebar
+      class="w-full shrink-0 bg-white border-b md:border-b-0 md:border-r border-gray-200 flex flex-col dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
+      :class="[
+        panelOpen ? 'md:w-[25rem]' : 'md:w-60',
+        drawerMode ? 'md:fixed md:inset-y-0 md:left-0 md:z-40 md:shadow-2xl md:border-r' : 'transition-[width] duration-200',
+        drawerMode && !drawerVisible ? 'md:hidden' : '',
+      ]"
+      :role="drawerMode && drawerVisible ? 'dialog' : undefined"
+      :aria-label="drawerMode && drawerVisible ? (panelOpen ? `${panelTitle} settings` : 'Add a block') : undefined">
+      <!-- Settings panel (panel mode): the open block editor is teleported into
+           panelEl; the block list comes back when it closes -->
+      <section v-show="panelOpen" data-builder-panel :aria-label="`${panelTitle} settings`" class="flex flex-col min-h-0 flex-1">
+        <div class="flex items-center gap-2 px-3 py-2.5 border-b border-gray-200 dark:border-gray-600">
+          <button type="button" @click="finishActiveEdit"
+            class="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-sm text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-300 dark:hover:bg-gray-700 dark:hover:text-white"
+            title="Save and go back to the block list (Esc)">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" class="w-4 h-4" aria-hidden="true"><path fill-rule="evenodd" d="M12.79 5.23a.75.75 0 0 1-.02 1.06L8.832 10l3.938 3.71a.75.75 0 1 1-1.04 1.08l-4.5-4.25a.75.75 0 0 1 0-1.08l4.5-4.25a.75.75 0 0 1 1.06.02Z" clip-rule="evenodd"/></svg>
+            Blocks
+          </button>
+          <span class="ml-auto text-xs text-gray-500 dark:text-gray-400">Changes show live</span>
+        </div>
+        <div ref="panelEl" class="builder-panel-target flex-1 min-h-0 overflow-y-auto"></div>
+      </section>
+      <div v-if="drawerMode && paletteDrawerOpen && !panelOpen" class="hidden md:flex items-center justify-between px-4 pt-3">
+        <span class="text-sm font-semibold text-gray-900 dark:text-gray-100">Add a block</span>
+        <button type="button" @click="closePaletteDrawer()" aria-label="Close block list" title="Close (Esc)"
+          class="rounded-md p-1.5 text-gray-500 hover:bg-gray-100 hover:text-gray-800 dark:text-gray-300 dark:hover:bg-gray-700 dark:hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-uh-red">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="w-5 h-5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
       <!-- Sidebar Header -->
-      <div class="p-4 border-b border-gray-200 dark:border-gray-600 ">
-        <div class="flex items-center gap-2 mb-4">
+      <div v-show="!panelOpen" class="p-3 md:p-4 border-b border-gray-200 dark:border-gray-600 ">
+        <div class="flex items-center gap-2 md:mb-4">
           <button type="button"
             @click="activePanel = 'blocks'"
             :class="`px-3 py-2 text-sm font-medium rounded-md transition-colors ${
@@ -3285,20 +4319,33 @@ function insertTokenIntoEditor(token) {
       </div>
 
       <!-- Sidebar Content -->
-      <div class="flex-1 overflow-y-auto p-4">
+      <div v-show="!panelOpen" class="flex-1 overflow-x-auto md:overflow-x-visible md:overflow-y-auto p-3 md:p-4">
         <!-- Blocks Panel -->
-        <div v-if="activePanel === 'blocks'" class="space-y-2">
-          <div
-            v-for="blockType in blockTypes"
-            :key="blockType.type"
-            :draggable="true"
-            @dragstart="onDragStart($event, blockType.type)"
-            @dragend="onDragEnd"
-            @click="addBlock(blockType.type)"
-            class="flex justify-center items-center gap-3 p-3 bg-gray-50 rounded-lg cursor-pointer  transition-colors dark:bg-gray-900 hover:bg-gray-100 dark:hover:bg-gray-600"
-          >
-            <span class="text-sm font-medium text-gray-900 dark:text-gray-100">{{ blockType.label }}</span>
+        <div v-if="activePanel === 'blocks'" class="flex gap-2 md:block md:space-y-5">
+          <div v-for="group in blockGroups" :key="group.name" class="contents md:block">
+            <h4 class="hidden md:block mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">{{ group.name }}</h4>
+            <div class="contents md:block md:space-y-1.5">
+              <button
+                v-for="blockType in group.items"
+                :key="blockType.type"
+                type="button"
+                draggable="true"
+                :data-block-type="blockType.type"
+                :title="`Add ${blockType.label}: ${blockType.description} (click, or drag onto the email)`"
+                @dragstart="onDragStart($event, blockType.type)"
+                @dragend="onDragEnd"
+                @click="addBlock(blockType.type)"
+                class="shrink-0 md:w-full flex items-center gap-3 px-3 py-2 md:px-3 md:py-2 text-left bg-gray-50 rounded-lg cursor-pointer transition-colors dark:bg-gray-900 hover:bg-gray-100 dark:hover:bg-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              >
+                <font-awesome-icon :icon="blockType.icon" class="w-4 h-4 shrink-0 text-uh-red dark:text-red-400" aria-hidden="true" />
+                <span class="flex flex-col min-w-0">
+                  <span class="text-sm font-medium whitespace-nowrap text-gray-900 dark:text-gray-100">{{ blockType.label }}</span>
+                  <span class="hidden md:block text-xs text-gray-500 dark:text-gray-400 truncate">{{ blockType.description }}</span>
+                </span>
+              </button>
+            </div>
           </div>
+          <p class="hidden md:block text-xs text-gray-600 dark:text-gray-400">Click to add above the footer, or drag to a spot in the email.</p>
         </div>
 
         <!-- Templates Panel -->
@@ -3320,16 +4367,22 @@ function insertTokenIntoEditor(token) {
 
       </div>
     </div>
+    </Teleport>
 
     <!-- Main Editor Area -->
-    <div class="flex-1 flex flex-col">
+    <div class="flex-1 min-w-0 flex flex-col">
       <!-- Top Toolbar -->
       <div class="bg-white/80 backdrop-blur border-b border-gray-200 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100">
-        <div class="px-6 py-3 flex items-center justify-between">
-          <div class="flex items-center gap-2 text-sm text-gray-600">
-            <span class="text-gray-900 dark:text-gray-100 font-semibold">Email Builder</span>
-          </div>
-          <div class="flex items-center gap-2">
+        <div class="px-3 md:px-6 py-3 flex items-center justify-end gap-2">
+          <!-- Drawer mode: the block list opens from here -->
+          <button v-if="drawerMode" ref="paletteToggleEl" type="button" data-palette-toggle
+            @click="paletteDrawerOpen ? closePaletteDrawer() : openPaletteDrawer()"
+            :aria-expanded="paletteDrawerOpen" aria-haspopup="dialog"
+            class="mr-auto inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 hover:bg-gray-50 dark:hover:bg-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-uh-red">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" class="w-4 h-4" aria-hidden="true"><path d="M10.75 4.75a.75.75 0 0 0-1.5 0v4.5h-4.5a.75.75 0 0 0 0 1.5h4.5v4.5a.75.75 0 0 0 1.5 0v-4.5h4.5a.75.75 0 0 0 0-1.5h-4.5v-4.5Z"/></svg>
+            Blocks
+          </button>
+          <div class="flex flex-wrap items-center justify-end gap-2">
             <button type="button"
               @click="openSourceEditor"
               class="px-3 py-1.5 text-sm font-medium rounded-md bg-blue-600 text-white hover:bg-blue-700 transition-colors">
@@ -3346,6 +4399,16 @@ function insertTokenIntoEditor(token) {
                 <span>Preview</span>
               </span>
             </button>
+            <button type="button" @click="undo" :disabled="!undoStack.length || editSessionActive"
+              class="px-2 py-1.5 text-sm rounded-md text-gray-600 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-40 disabled:cursor-not-allowed"
+              title="Undo (Ctrl/Cmd+Z)" aria-label="Undo">
+              <font-awesome-icon :icon="['fas','rotate-left']" class="w-4 h-4" />
+            </button>
+            <button type="button" @click="redo" :disabled="!redoStack.length || editSessionActive"
+              class="px-2 py-1.5 text-sm rounded-md text-gray-600 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-40 disabled:cursor-not-allowed"
+              title="Redo (Ctrl/Cmd+Shift+Z)" aria-label="Redo">
+              <font-awesome-icon :icon="['fas','rotate-right']" class="w-4 h-4" />
+            </button>
           </div>
         </div>
       </div>
@@ -3353,16 +4416,17 @@ function insertTokenIntoEditor(token) {
       
 
       <!-- Email Canvas -->
-      <div class="flex-1 overflow-auto p-6 bg-gray-50 dark:bg-gray-800">
+      <div class="flex-1 overflow-auto p-2 md:p-6 bg-gray-50 dark:bg-gray-800">
+        <!-- md:pr-[60px] leaves room for the block action buttons beside the canvas -->
         <div
-          :class="`mx-auto transition-all duration-300 ${
-            previewMode === 'mobile' ? 'max-w-sm' : 'max-w-2xl'
-          }`"
-          style="padding-right: 60px;"
+          class="mx-auto max-w-[760px] md:pr-[60px]"
         >
           <div
             class="bg-white shadow-lg rounded-lg overflow-visible relative email-canvas"
+            role="region"
+            aria-label="Email preview"
             ref="emailCanvasRef"
+            @click="preventCanvasLinkNavigation"
             @drop="onDrop($event)"
             @dragover="onDragOver($event)"
             @dragleave="clearDragOver"
@@ -3372,7 +4436,7 @@ function insertTokenIntoEditor(token) {
             <div class="min-h-96">
               <!-- Top Drop Zone (index 0) -->
               <div
-                v-if="draggedBlock"
+                v-if="isDropZoneShown(0)"
                 class="transition-all duration-150 rounded mx-2"
                 :class="dragOverIndex === 0 ? 'h-3 bg-blue-400/60 opacity-100' : 'h-2 bg-blue-200 opacity-60'"
                 @dragenter="onDragEnter(0)"
@@ -3383,33 +4447,29 @@ function insertTokenIntoEditor(token) {
               <div
                 v-for="(block, index) in emailBlocks"
                 :key="block.id"
-                class="group relative"
-                :class="{ 'py-4': block.type === 'divider' }"
-                @click="selectBlock(block.id)"
+                :data-block-id="block.id"
+                class="group relative focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                :class="{ 'py-4': block.type === 'divider', 'opacity-40': movingBlockId === block.id }"
+                tabindex="0"
+                :aria-label="`${blockTypes.find(t => t.type === block.type)?.label || 'Block'} block. Press Enter to edit, Alt+Up or Alt+Down to move.`"
+                @click="onBlockClick($event, block)"
+                @focus="selectBlock(block.id)"
+                @keydown.enter.self.prevent="editBlock(block.id)"
+                @keydown.alt.up.self.prevent="moveBlockByKey(block.id, -1)"
+                @keydown.alt.down.self.prevent="moveBlockByKey(block.id, 1)"
               >
                 <!-- Block Content (static render; dblclick to edit) -->
                 <div
                   v-if="block.type !== 'columns' && block.type !== 'tablelist'"
-                  :class="`transition-all duration-200 ${
-                    selectedBlockId === block.id
-                      ? 'ring-2 ring-blue-500 ring-opacity-50'
-                      : 'hover:ring-1 hover:ring-gray-300'
-                  }`"
                   class="cursor-pointer"
                   style="display: flow-root;"
-                  v-html="block.content"
+                  v-html="renderDateTokens(block.content)"
                   @click.capture="handleCanvasClick($event, block)"
                   @dblclick="editBlock(block.id)"
                 ></div>
-
-                <!-- Interactive Columns Block Rendering on Canvas -->
+                <!-- Interactive Columns block (also the "Table List" preset): cells in a grid -->
                 <div
                   v-else-if="block.type === 'columns'"
-                  :class="`transition-all duration-200 ${
-                    selectedBlockId === block.id
-                      ? 'ring-2 ring-blue-500 ring-opacity-50'
-                      : 'hover:ring-1 hover:ring-gray-300'
-                  }`"
                   class="cursor-pointer"
                   @dblclick="openLastNestedAcross(block)"
                 >
@@ -3422,191 +4482,130 @@ function insertTokenIntoEditor(token) {
                       border: block.data?.border && block.data.border !== 'none' ? (block.data.border === 'custom' ? `${block.data.borderWidth || '1px'} ${block.data.borderStyle || 'solid'} ${block.data.borderColor || '#e5e7eb'}` : block.data.border) : 'none'
                     }"
                   >
-                    <div class="grid grid-cols-2"
-                         :style="{ gap: block.data?.gap || '20px' }">
+                    <div class="grid"
+                         :data-grid-cols="gridShape(block.data).cols"
+                         :data-grid-rows="gridShape(block.data).rows"
+                         :style="{ columnGap: block.data?.rowLines ? '0' : (block.data?.gap || '20px'), rowGap: block.data?.rowLines ? '0' : (block.data?.gap || '20px'), gridTemplateColumns: columnsGridTemplate(block) }">
                       <div
-                        v-for="colIdx in 2"
-                        :key="`${block.id}-col-${colIdx-1}`"
-                        class="border border-gray-200 rounded p-0 min-h-[80px] text-center"
-                        :class="{
-                          'ring-2 ring-blue-400': canvasColumnHover?.blockId === block.id && canvasColumnHover?.colIdx === (colIdx - 1)
-                        }"
-                        @dragover="onCanvasColumnDragOver($event, block.id, colIdx - 1)"
-                        @dragleave="onCanvasColumnDragLeave(block.id, colIdx - 1)"
-                        @drop="onCanvasColumnDrop($event, block.id, colIdx - 1)"
-                        @dblclick.stop="openLastNestedOrColumns(block, colIdx - 1)"
+                        v-for="(cell, cellIdx) in normalizeCells(block.data)"
+                        :key="`${block.id}-cell-${cellIdx}`"
+                        data-grid-cell
+                        class="min-h-[64px] p-0"
+                        :class="[
+                          block.data?.rowLines ? 'border-b border-gray-200 px-3 py-2' : 'border border-dashed border-gray-200 rounded',
+                          (block.data?.align || 'center') === 'left' ? 'text-left' : (block.data?.align === 'right' ? 'text-right' : 'text-center'),
+                          block.data?.valign === 'middle' ? 'flex flex-col justify-center' : '',
+                          { 'ring-2 ring-blue-400': canvasColumnHover?.blockId === block.id && canvasColumnHover?.colIdx === cellIdx }
+                        ]"
+                        @dragover="onCanvasColumnDragOver($event, block.id, cellIdx)"
+                        @dragleave="onCanvasColumnDragLeave(block.id, cellIdx)"
+                        @drop="onCanvasColumnDrop($event, block.id, cellIdx)"
+                        @dblclick.stop="openLastNestedOrColumns(block, cellIdx)"
                       >
-                        <template v-if="columnsItems(block, colIdx - 1).length === 0">
-                          <div class="text-xs text-gray-400">Drop blocks here</div>
-                        </template>
-
                         <!-- Top insertion drop zone -->
                         <div
                           v-if="draggedBlock || nestedDragging"
                           class="h-2 my-1 rounded transition-all"
-                          :class="nestedDragOver?.blockId === block.id && nestedDragOver?.colIdx === (colIdx - 1) && nestedDragOver?.index === 0 ? 'bg-blue-400' : 'bg-transparent'"
-                          @dragover="onNestedDragOver($event, block.id, colIdx - 1, 0)"
-                          @drop="onNestedDrop($event, block.id, colIdx - 1, 0)"
+                          :class="nestedDragOver?.blockId === block.id && nestedDragOver?.colIdx === cellIdx && nestedDragOver?.index === 0 ? 'bg-blue-400' : 'bg-transparent'"
+                          @dragover="onNestedDragOver($event, block.id, cellIdx, 0)"
+                          @drop="onNestedDrop($event, block.id, cellIdx, 0)"
                         ></div>
 
-                        <!-- Render nested items with controls -->
-                        <div v-for="(it, idx) in columnsItems(block, colIdx - 1)" :key="it.id" class="group relative text-center">
-                          <!-- Item content (dblclick to edit) -->
-                          <div class="inline-block max-w-full text-left"
+                        <!-- Nested items with controls -->
+                        <div v-for="(it, idx) in cell.items" :key="it.id" class="group/item relative">
+                          <div class="max-w-full"
+                               :class="(block.data?.align || 'center') === 'center' ? 'inline-block text-left' : ''"
                                draggable="true"
-                               @dragstart="onNestedDragStart($event, block.id, colIdx - 1, idx)"
+                               @dragstart="onNestedDragStart($event, block.id, cellIdx, idx)"
                                @dragend="onNestedDragEnd"
-                               @dblclick.stop="openNestedEditor(block.id, colIdx - 1, idx)"
+                               @dblclick.stop="openNestedEditor(block.id, cellIdx, idx)"
                           >
-                            <div v-html="it.content"></div>
+                            <div v-html="renderDateTokens(it.content)"></div>
                           </div>
-
-                          <!-- Item toolbar -->
-                          <div class="absolute top-1 right-1 flex gap-1 bg-white/90 dark:bg-gray-800/90 shadow rounded px-1 py-0.5 opacity-0 group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto">
-                            <button type="button" @click.stop="removeNestedItem(block.id, colIdx - 1, idx)" class="p-0.5 text-[10px] text-red-600 hover:bg-red-50 rounded">Delete</button>
+                          <div class="absolute top-1 right-1 z-10 flex gap-1 bg-white/90 dark:bg-gray-800/90 shadow rounded px-1 py-0.5 opacity-0 group-hover/item:opacity-100 group-focus-within/item:opacity-100 pointer-events-none group-hover/item:pointer-events-auto group-focus-within/item:pointer-events-auto">
+                            <button type="button" @click.stop="openNestedEditor(block.id, cellIdx, idx)" class="px-1 py-0.5 text-[11px] text-blue-600 hover:bg-blue-50 rounded">Edit</button>
+                            <button type="button" @click.stop="removeNestedItem(block.id, cellIdx, idx)" class="px-1 py-0.5 text-[11px] text-red-600 hover:bg-red-50 rounded">Delete</button>
                           </div>
-
-                          <!-- Drop zone after item (for insertion/reorder) -->
                           <div
                             v-if="draggedBlock || nestedDragging"
                             class="h-2 my-1 rounded transition-all"
-                            :class="nestedDragOver?.blockId === block.id && nestedDragOver?.colIdx === (colIdx - 1) && nestedDragOver?.index === (idx + 1) ? 'bg-blue-400' : 'bg-transparent'"
-                            @dragover="onNestedDragOver($event, block.id, colIdx - 1, idx + 1)"
-                            @drop="onNestedDrop($event, block.id, colIdx - 1, idx + 1)"
+                            :class="nestedDragOver?.blockId === block.id && nestedDragOver?.colIdx === cellIdx && nestedDragOver?.index === (idx + 1) ? 'bg-blue-400' : 'bg-transparent'"
+                            @dragover="onNestedDragOver($event, block.id, cellIdx, idx + 1)"
+                            @drop="onNestedDrop($event, block.id, cellIdx, idx + 1)"
                           ></div>
                         </div>
 
-                        <!-- Final drop zone at end -->
-                        <div
-                          v-if="draggedBlock || nestedDragging"
-                          class="h-2 my-1 rounded transition-all"
-                          :class="nestedDragOver?.blockId === block.id && nestedDragOver?.colIdx === (colIdx - 1) && nestedDragOver?.index === columnsItems(block, colIdx - 1).length ? 'bg-blue-400' : 'bg-transparent'"
-                          @dragover="onNestedDragOver($event, block.id, colIdx - 1, columnsItems(block, colIdx - 1).length)"
-                          @drop="onNestedDrop($event, block.id, colIdx - 1, columnsItems(block, colIdx - 1).length)"
-                        ></div>
+                        <div v-if="!cell.items.length" class="pt-2 text-xs text-gray-400">Empty cell</div>
+                        <select
+                          class="m-2 text-xs rounded border-gray-300 text-gray-600 bg-white py-1 pl-2 pr-7 focus:border-blue-500 focus:ring-blue-500"
+                          :class="(block.data?.align || 'center') === 'left' ? 'ml-0' : ''"
+                          :aria-label="`Add a block to row ${Math.floor(cellIdx / gridShape(block.data).cols) + 1}, column ${cellIdx % gridShape(block.data).cols + 1}`"
+                          @click.stop
+                          @change="addToColumnFromMenu($event, block.id, cellIdx)"
+                        >
+                          <option value="">+ Add block</option>
+                          <option v-for="t in NESTABLE_TYPES" :key="t" :value="t">{{ blockTypes.find(b => b.type === t)?.label }}</option>
+                        </select>
                       </div>
+                    </div>
+                    <!-- Grid shape controls: shown for the selected block -->
+                    <div v-if="selectedBlockId === block.id" class="flex flex-wrap justify-center gap-2 pt-3" data-grid-controls @click.stop>
+                      <button v-if="gridShape(block.data).cols < MAX_COLS" type="button" @click.stop="addGridColumn(block.id)" data-action="add-column"
+                        class="px-2 py-1 text-xs rounded border border-gray-300 text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">+ Add column</button>
+                      <button v-if="gridShape(block.data).cols > 1" type="button" @click.stop="removeGridColumn(block.id)" data-action="remove-column"
+                        class="px-2 py-1 text-xs rounded border border-gray-300 text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">Remove column</button>
+                      <button type="button" @click.stop="addGridRow(block.id)" data-action="add-row"
+                        class="px-2 py-1 text-xs rounded border border-gray-300 text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">+ Add row</button>
+                      <button v-if="gridShape(block.data).rows > 1" type="button" @click.stop="removeGridRow(block.id)" data-action="remove-row"
+                        class="px-2 py-1 text-xs rounded border border-gray-300 text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">Remove row</button>
                     </div>
                   </div>
                 </div>
-
-                <!-- Interactive Table List Block Rendering on Canvas -->
-                <div
-                  v-else-if="block.type === 'tablelist'"
-                  :class="`transition-all duration-200 ${
-                    selectedBlockId === block.id
-                      ? 'ring-2 ring-blue-500 ring-opacity-50'
-                      : 'hover:ring-1 hover:ring-gray-300'
-                  }`"
-                  class="cursor-pointer"
-                  @dblclick="openLastTableListItem(block)"
-                >
-                  <div
-                    class="w-full"
-                    :style="{ 
-                      padding: block.data?.padding || '10px 35px',
-                      background: block.data?.blockBackground || 'transparent',
-                      margin: block.data?.margin || '0',
-                      border: block.data?.border && block.data.border !== 'none' ? (block.data.border === 'custom' ? `${block.data.borderWidth || '1px'} ${block.data.borderStyle || 'solid'} ${block.data.borderColor || '#e5e7eb'}` : block.data.border) : 'none'
-                    }"
-                  >
-                    <table class="w-full border-collapse" :style="{ marginBottom: block.data?.gap || '10px' }">
-                      <tbody>
-                        <tr
-                          v-for="rowIdx in (block.data?.rowCount || 3)"
-                          :key="`${block.id}-row-${rowIdx-1}`"
-                        >
-                          <!-- Column 1 (Cell index: rowIdx * 2 - 2) -->
-                          <td
-                            class="border-b border-gray-200 align-middle p-2"
-                            :style="{ 
-                              maxHeight: block.data?.maxHeight || '60px', 
-                              overflow: 'hidden',
-                              width: block.data?.col1Width || '50%'
-                            }"
-                            :class="{
-                              'ring-2 ring-blue-400': canvasTableListHover?.blockId === block.id && canvasTableListHover?.rowIdx === (rowIdx * 2 - 2)
-                            }"
-                            @dragover="onCanvasTableListDragOver($event, block.id, rowIdx * 2 - 2)"
-                            @drop="onCanvasTableListDrop($event, block.id, rowIdx * 2 - 2)"
-                            @dblclick.stop="openTableListEditor(block.id)"
-                          >
-                            <template v-if="tableListItems(block, rowIdx * 2 - 2).length === 0">
-                              <div class="text-xs text-gray-400">Cell {{ rowIdx * 2 - 1 }}</div>
-                            </template>
-
-                            <!-- Render nested items with controls -->
-                            <div v-for="(it, idx) in tableListItems(block, rowIdx * 2 - 2)" :key="it.id" class="group relative">
-                              <!-- Item content (dblclick to edit) -->
-                              <div class="max-w-full"
-                                   draggable="true"
-                                   @dragstart="onTableListNestedDragStart($event, block.id, rowIdx * 2 - 2, idx)"
-                                   @dragend="onTableListNestedDragEnd"
-                                   @dblclick.stop="openTableListNestedEditor(block.id, rowIdx * 2 - 2, idx)"
-                              >
-                                <div v-html="it.content"></div>
-                              </div>
-
-                              <!-- Item toolbar -->
-                              <div class="absolute top-1 right-1 flex gap-1 bg-white/90 dark:bg-gray-800/90 shadow rounded px-1 py-0.5 opacity-0 group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto z-10">
-                                <button type="button" @click.stop="removeTableListItem(block.id, rowIdx * 2 - 2, idx)" class="p-0.5 text-[10px] text-red-600 hover:bg-red-50 rounded">Delete</button>
-                              </div>
-                            </div>
-                          </td>
-
-                          <!-- Column 2 (Cell index: rowIdx * 2 - 1) -->
-                          <td
-                            class="border-b border-gray-200 align-middle p-2"
-                            :style="{ 
-                              maxHeight: block.data?.maxHeight || '60px', 
-                              overflow: 'hidden',
-                              width: block.data?.col2Width || '50%'
-                            }"
-                            :class="{
-                              'ring-2 ring-blue-400': canvasTableListHover?.blockId === block.id && canvasTableListHover?.rowIdx === (rowIdx * 2 - 1)
-                            }"
-                            @dragover="onCanvasTableListDragOver($event, block.id, rowIdx * 2 - 1)"
-                            @drop="onCanvasTableListDrop($event, block.id, rowIdx * 2 - 1)"
-                            @dblclick.stop="openTableListEditor(block.id)"
-                          >
-                            <template v-if="tableListItems(block, rowIdx * 2 - 1).length === 0">
-                              <div class="text-xs text-gray-400">Cell {{ rowIdx * 2 }}</div>
-                            </template>
-
-                            <!-- Render nested items with controls -->
-                            <div v-for="(it, idx) in tableListItems(block, rowIdx * 2 - 1)" :key="it.id" class="group relative">
-                              <!-- Item content (dblclick to edit) -->
-                              <div class="max-w-full"
-                                   draggable="true"
-                                   @dragstart="onTableListNestedDragStart($event, block.id, rowIdx * 2 - 1, idx)"
-                                   @dragend="onTableListNestedDragEnd"
-                                   @dblclick.stop="openTableListNestedEditor(block.id, rowIdx * 2 - 1, idx)"
-                              >
-                                <div v-html="it.content"></div>
-                              </div>
-
-                              <!-- Item toolbar -->
-                              <div class="absolute top-1 right-1 flex gap-1 bg-white/90 dark:bg-gray-800/90 shadow rounded px-1 py-0.5 opacity-0 group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto z-10">
-                                <button type="button" @click.stop="removeTableListItem(block.id, rowIdx * 2 - 1, idx)" class="p-0.5 text-[10px] text-red-600 hover:bg-red-50 rounded">Delete</button>
-                              </div>
-                            </div>
-                          </td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
                 
-                <!-- Block Controls - Positioned outside canvas on the right -->
+                <!-- Editor-only outline so an empty spacer can be seen and selected -->
+                <div v-if="block.type === 'spacer'" aria-hidden="true"
+                  class="pointer-events-none absolute inset-0 flex items-center justify-center border border-dashed border-gray-300 dark:border-gray-500">
+                  <span class="px-1 rounded bg-white/80 text-[10px] uppercase tracking-wide text-gray-500">Spacer · {{ block.data?.height || '20px' }}</span>
+                </div>
+
+                <!-- Hover / selection outline. Drawn inside the block and above its
+                     content, so the next block can't paint over its bottom edge. -->
+                <div aria-hidden="true" data-block-outline
+                  class="pointer-events-none absolute inset-0 z-10 transition-shadow duration-150"
+                  :class="selectedBlockId === block.id
+                    ? 'ring-2 ring-inset ring-blue-500'
+                    : 'group-hover:ring-1 group-hover:ring-inset group-hover:ring-gray-300'"
+                ></div>
+
+                <!-- Block Controls: beside the canvas from md up; inside the block's
+                     top-right corner on narrow screens. Shown while the block is
+                     selected or has keyboard focus (not on hover). -->
                 <div
-                  class="absolute top-0 flex flex-col gap-1 bg-white dark:bg-gray-600 shadow-lg rounded-md p-1 opacity-0 group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto transition-opacity z-20"
-                  style="left: calc(100% + 8px);"
+                  class="absolute top-1 right-1 md:top-0 md:right-auto md:left-[calc(100%+8px)] flex flex-row md:flex-col gap-1 bg-white dark:bg-gray-600 shadow-lg rounded-md p-1 opacity-0 group-focus-within:opacity-100 pointer-events-none group-focus-within:pointer-events-auto transition-opacity z-20"
+                  :class="{ '!opacity-100 !pointer-events-auto': selectedBlockId === block.id }"
+                  role="toolbar"
+                  :aria-label="`${blockTypes.find(t => t.type === block.type)?.label || 'Block'} actions`"
                 >
                   <!-- Invisible bridge to maintain hover state -->
-                  <div class="absolute right-full w-2 h-full" style="right: 100%; width: 8px;"></div>
+                  <div class="hidden md:block absolute right-full w-2 h-full" style="right: 100%; width: 8px;"></div>
+                  <span
+                    draggable="true"
+                    @dragstart.stop="onBlockHandleDragStart($event, block.id)"
+                    @dragend="onDragEnd"
+                    @click.stop
+                    class="p-1.5 text-xs text-gray-500 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded cursor-grab active:cursor-grabbing flex items-center justify-center"
+                    title="Drag to move (or Alt+Up / Alt+Down)"
+                    aria-hidden="true"
+                    data-drag-handle
+                  >
+                    <font-awesome-icon :icon="['fas', 'grip-vertical']" class="w-4 h-4" />
+                  </span>
+                  <div class="border-l md:border-l-0 md:border-t border-gray-200 dark:border-gray-600 mx-0.5 md:mx-0 md:my-0.5"></div>
                   <button type="button"
                     @click.stop="openBlockSettings(block.id)"
                     class="p-1.5 text-xs text-purple-600 dark:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/30 rounded transition-colors"
                     title="Block Settings"
+                    aria-label="Block Settings"
                   >
                     <font-awesome-icon :icon="['fas', 'gear']" class="w-4 h-4" />
                   </button>
@@ -3614,6 +4613,7 @@ function insertTokenIntoEditor(token) {
                     @click.stop="editBlock(block.id)"
                     class="p-1.5 text-xs text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors"
                     title="Edit"
+                    aria-label="Edit"
                   >
                     <font-awesome-icon :icon="['fas', 'pen']" class="w-4 h-4" />
                   </button>
@@ -3621,14 +4621,16 @@ function insertTokenIntoEditor(token) {
                     @click.stop="duplicateBlock(block.id)"
                     class="p-1.5 text-xs text-green-600 dark:text-green-400 hover:bg-green-50 dark:hover:bg-green-900/30 rounded transition-colors"
                     title="Duplicate"
+                    aria-label="Duplicate"
                   >
                     <font-awesome-icon :icon="['fas', 'copy']" class="w-4 h-4" />
                   </button>
-                  <div class="border-t border-gray-200 dark:border-gray-600 my-0.5"></div>
+                  <div class="border-l md:border-l-0 md:border-t border-gray-200 dark:border-gray-600 mx-0.5 md:mx-0 md:my-0.5"></div>
                   <button type="button"
                     @click.stop="moveBlockUp(block.id)"
                     class="p-1.5 text-xs text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700 rounded transition-colors"
                     title="Move Up"
+                    aria-label="Move Up"
                   >
                     <font-awesome-icon :icon="['fas', 'arrow-up']" class="w-4 h-4" />
                   </button>
@@ -3636,14 +4638,16 @@ function insertTokenIntoEditor(token) {
                     @click.stop="moveBlockDown(block.id)"
                     class="p-1.5 text-xs text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700 rounded transition-colors"
                     title="Move Down"
+                    aria-label="Move Down"
                   >
                     <font-awesome-icon :icon="['fas', 'arrow-down']" class="w-4 h-4" />
                   </button>
-                  <div class="border-t border-gray-200 dark:border-gray-600 my-0.5"></div>
+                  <div class="border-l md:border-l-0 md:border-t border-gray-200 dark:border-gray-600 mx-0.5 md:mx-0 md:my-0.5"></div>
                   <button type="button"
                     @click.stop="deleteBlock(block.id)"
                     class="p-1.5 text-xs text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30 rounded transition-colors"
                     title="Delete"
+                    aria-label="Delete"
                   >
                     <font-awesome-icon :icon="['fas', 'trash']" class="w-4 h-4" />
                   </button>
@@ -3651,7 +4655,7 @@ function insertTokenIntoEditor(token) {
                 
                 <!-- Between Drop Zone (after each block) -->
                 <div
-                  v-if="draggedBlock"
+                  v-if="index + 1 < emailBlocks.length && isDropZoneShown(index + 1)"
                   class="transition-all duration-150 rounded mx-2"
                   :class="dragOverIndex === (index + 1) ? 'h-3 bg-blue-400/60 opacity-100' : 'h-2 bg-blue-200 opacity-60'"
                   @dragenter="onDragEnter(index + 1)"
@@ -3663,7 +4667,7 @@ function insertTokenIntoEditor(token) {
 
               <!-- Bottom Drop Zone (after last block) -->
               <div
-                v-if="draggedBlock"
+                v-if="isDropZoneShown(emailBlocks.length)"
                 class="transition-all duration-150 rounded mx-2"
                 :class="dragOverIndex === emailBlocks.length ? 'h-3 bg-blue-400/60 opacity-100' : 'h-2 bg-blue-200 opacity-60'"
                 @dragenter="onDragEnter(emailBlocks.length)"
@@ -3691,34 +4695,95 @@ function insertTokenIntoEditor(token) {
       </div>
     </div>
 
+    <!-- Dialogs render at <body> level: inside the builder they were clipped and
+         positioned relative to the editor instead of the window. -->
+    <Teleport to="body">
     <!-- Preview Overlay -->
-    <div v-if="showPreview" class="fixed inset-0 bg-black bg-opacity-60 z-50 flex items-center justify-center p-4" @click="handlePreviewBackdropClick" @keydown.esc="closePreview">
+    <div v-if="showPreview" data-builder-dialog role="dialog" aria-modal="true" class="fixed inset-0 bg-black bg-opacity-60 z-50 flex items-center justify-center p-4" @click="handlePreviewBackdropClick" @keydown.esc="closePreview">
       <div class="bg-white text-gray-700 rounded-lg shadow-xl max-w-3xl w-full max-h-full overflow-auto" @click.stop>
-        <div class="flex items-center justify-between p-3 border-b">
-          <div class="text-sm font-medium">Preview</div>
+        <div class="sticky top-0 z-10 bg-white flex items-center justify-between gap-3 p-3 border-b">
+          <h3 class="text-sm font-medium">Preview</h3>
+          <div class="inline-flex rounded-md border border-gray-300 p-0.5" role="group" aria-label="Preview size">
+            <button v-for="mode in [{ id: 'desktop', label: 'Desktop', icon: 'desktop' }, { id: 'mobile', label: 'Mobile', icon: 'mobile-screen' }]"
+              :key="mode.id" type="button"
+              @click="previewMode = mode.id"
+              :aria-pressed="previewMode === mode.id"
+              :data-preview-mode="mode.id"
+              class="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-uh-red"
+              :class="previewMode === mode.id ? 'bg-gray-800 text-white' : 'text-gray-600 hover:bg-gray-100'">
+              <font-awesome-icon :icon="['fas', mode.icon]" class="w-3.5 h-3.5" aria-hidden="true" />
+              {{ mode.label }}
+            </button>
+          </div>
+          <button
+            type="button"
+            @click="closePreview"
+            class="rounded-md p-1.5 text-gray-500 hover:bg-gray-100 hover:text-gray-800 focus:outline-none focus:ring-2 focus:ring-uh-red"
+            aria-label="Close preview"
+            title="Close (Esc)"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="w-5 h-5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"/></svg>
+          </button>
         </div>
-        <div class="p-4">
-          <div class="email-preview" v-html="previewInnerHtml" style="font-family: 'Source Sans 3', Tahoma, Geneva, Verdana, sans-serif; line-height: 1.6;"></div>
+        <div class="p-4 bg-gray-100 flex justify-center">
+          <!-- No scripts run in the frame (sandbox without allow-scripts); same
+               origin only so its height can be read to fit the content. -->
+          <iframe
+            ref="previewFrameRef"
+            :srcdoc="previewDocument"
+            title="Email preview"
+            sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+            class="block bg-white border-0 shadow-sm transition-[width] duration-200"
+            :style="{ width: previewMode === 'mobile' ? '375px' : '100%', height: previewFrameHeight + 'px' }"
+            @load="onPreviewFrameLoad"
+          ></iframe>
         </div>
+        <p class="px-4 pb-3 bg-gray-100 text-xs text-gray-500 text-center">
+          {{ previewMode === 'mobile' ? 'Phone width (375px).' : 'Desktop width.' }} Email apps differ a little; send a test to check the real thing.
+        </p>
       </div>
     </div>
 
     <!-- Source Editor Overlay -->
-    <div v-if="showSourceEditor" class="fixed inset-0 bg-black bg-opacity-60 z-50 flex items-center justify-center p-4" @click="handleSourceBackdropClick" @keydown.esc="cancelSourceEdit">
-      <div class="bg-white rounded-lg shadow-xl max-w-3xl w-full max-h-full overflow-auto" @click.stop>
-        <div class="flex items-center justify-between p-3 border-b">
-          <div class="text-sm font-medium">HTML Source</div>
+    <div v-if="showSourceEditor" data-builder-dialog role="dialog" aria-modal="true" class="fixed inset-0 bg-black bg-opacity-60 z-50 flex items-center justify-center p-4" @click="handleSourceBackdropClick" @keydown.esc="cancelSourceEdit">
+      <div class="bg-white text-gray-800 dark:bg-gray-800 dark:text-gray-100 rounded-lg shadow-xl max-w-3xl w-full max-h-full overflow-auto" @click.stop>
+        <div class="flex items-center justify-between p-3 border-b border-gray-200 dark:border-gray-700">
+          <h3 class="text-base font-medium">HTML Source</h3>
+          <button type="button" @click="cancelSourceEdit" aria-label="Close source editor" title="Close (Esc)"
+            class="rounded-md p-1.5 text-gray-500 hover:bg-gray-100 hover:text-gray-800 dark:hover:bg-gray-700 dark:hover:text-gray-100">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="w-5 h-5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"/></svg>
+          </button>
         </div>
         <div class="p-4">
-          <label class="block text-sm font-medium text-gray-700 mb-2 dark:text-white">HTML Source Code</label>
-          <textarea
-            v-model="sourceContent"
-            class="w-full h-[60vh] font-mono text-sm border border-gray-300 dark:bg-gray-700 rounded p-4 resize-none"
-            placeholder="Edit the HTML source code directly..."
-          ></textarea>
-          <div class="mt-4 flex gap-2 justify-end">
+          <div class="flex items-end justify-between gap-3 mb-2">
+            <div>
+              <label for="builder-source" class="block text-sm font-medium text-gray-700 dark:text-gray-200 mb-1">HTML source code</label>
+              <p class="text-xs text-gray-500 dark:text-gray-400">Each block starts with a <code class="text-[11px]">&lt;!-- block:… --&gt;</code> line. Keep those lines and edited blocks keep their type and settings. You can undo Apply afterwards.</p>
+            </div>
+            <button type="button" @click="formatSource" title="Put each tag on its own indented line"
+              class="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 text-sm rounded border border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700">
+              <font-awesome-icon :icon="['fas', 'wand-magic-sparkles']" class="w-3.5 h-3.5" aria-hidden="true" />
+              Format
+            </button>
+          </div>
+          <!-- Highlighted copy under a transparent textarea; both must wrap and scroll identically -->
+          <div class="source-editor relative h-[60vh] rounded border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-900 overflow-hidden focus-within:ring-2 focus-within:ring-blue-500">
+            <pre ref="sourceHighlightRef" aria-hidden="true" class="source-editor-layer pointer-events-none" v-html="highlightedSource"></pre>
+            <textarea
+              id="builder-source"
+              v-model="sourceContent"
+              @scroll="syncSourceScroll"
+              spellcheck="false"
+              autocomplete="off"
+              autocapitalize="off"
+              class="source-editor-layer source-editor-input"
+              placeholder="Edit the HTML source code directly..."
+            ></textarea>
+          </div>
+          <div class="mt-4 flex items-center gap-2 justify-end">
+            <span class="mr-auto text-xs text-gray-500 dark:text-gray-400 tabular-nums">{{ sourceStats }}</span>
+            <button type="button" @click="cancelSourceEdit" class="px-4 py-2 rounded bg-gray-200 text-gray-800 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">Cancel</button>
             <button type="button" @click="applySourceChanges" class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700">Apply Changes</button>
-            <button type="button" @click="cancelSourceEdit" class="px-4 py-2 bg-gray-300 text-gray-700 rounded hover:bg-gray-400">Cancel</button>
           </div>
         </div>
       </div>
@@ -3726,17 +4791,32 @@ function insertTokenIntoEditor(token) {
 
     <!-- Block Editors -->
     <!-- Image Upload / Crop Modal -->
-    <div v-if="showImageUpload" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-      <div class="dark:bg-gray-700 bg-white rounded-lg p-6 w-[44rem] max-w-full">
-        <h3 class="text-lg font-medium mb-4">Upload & Crop Image</h3>
+    <div v-if="showImageUpload" data-builder-dialog role="dialog" aria-modal="true" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+      <div class="dark:bg-gray-800 bg-white text-gray-700 dark:text-gray-200 rounded-lg p-6 w-[44rem] max-w-full max-h-[calc(100vh-2rem)] overflow-y-auto">
+        <h3 class="text-lg font-medium mb-4 text-gray-900 dark:text-gray-100">Image</h3>
         <div class="space-y-3">
-          <input
-            ref="imageFileInput"
-            type="file"
-            accept="image/*"
-            @change="handleImageUpload"
-            class="w-full p-2 border border-gray-300 rounded"
-          />
+          <!-- Upload area: click or drop a file -->
+          <label
+            class="flex flex-col items-center justify-center gap-1 w-full rounded-lg border-2 border-dashed cursor-pointer text-center transition-colors"
+            :class="[
+              imageCropSrc ? 'py-3' : 'py-8',
+              imageDragOver ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20' : 'border-gray-300 dark:border-gray-600 hover:border-blue-400 hover:bg-gray-50 dark:hover:bg-gray-700/50'
+            ]"
+            @dragover.prevent="imageDragOver = true"
+            @dragleave="imageDragOver = false"
+            @drop.prevent="onImageDrop"
+          >
+            <font-awesome-icon :icon="['fas', 'upload']" class="w-5 h-5 text-gray-400" aria-hidden="true" />
+            <span class="text-sm font-medium">{{ imageCropSrc ? 'Replace image' : 'Drop an image here, or click to choose' }}</span>
+            <span v-if="!imageCropSrc" class="text-xs text-gray-500 dark:text-gray-400">JPG, PNG or GIF</span>
+            <input ref="imageFileInput" type="file" accept="image/*" class="sr-only" @change="handleImageUpload" />
+          </label>
+          <div v-if="!imageCropSrc" class="flex gap-2">
+            <input v-model="imageUrlInput" type="url" aria-label="Image address" placeholder="…or paste an image address (https://…)"
+              @keydown.enter.prevent="useImageUrl"
+              class="flex-1 p-2 text-sm border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded" />
+            <button type="button" @click="useImageUrl" class="px-3 py-2 text-sm rounded bg-gray-200 text-gray-800 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">Use address</button>
+          </div>
           <div v-if="imageCropSrc" class="space-y-2">
             <!-- Crop Tool Toggle -->
             <div class="flex items-center justify-between px-3 py-2 rounded bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700">
@@ -3801,25 +4881,51 @@ function insertTokenIntoEditor(token) {
               />
             </div>
           </div>
-          <!-- Spacing settings removed: margin and padding fields no longer displayed -->
+          <!-- Details -->
           <div>
-            <label class="flex items-center">
-              <input type="checkbox" v-model="imageFullWidth" class="mr-2" />
-              <span class="text-sm dark:text-gray-200 text-gray-700">Full width (no padding)</span>
-            </label>
+            <label for="image-alt" class="block text-sm font-medium mb-1">Description (alt text)</label>
+            <input id="image-alt" v-model="imageAlt" type="text" placeholder="e.g. Students at the spring health fair"
+              class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded" />
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">Read aloud by screen readers and shown when images are blocked. Leave empty only for purely decorative images.</p>
           </div>
+          <div>
+            <label for="image-link" class="block text-sm font-medium mb-1">Link (optional)</label>
+            <input id="image-link" v-model="imageLink" type="url" placeholder="https://…"
+              class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded" />
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <span id="image-align-label" class="block text-sm font-medium mb-1">Alignment</span>
+              <div class="flex gap-1.5" role="group" aria-labelledby="image-align-label">
+                <button v-for="a in ['left', 'center', 'right']" :key="a" type="button" @click="imageAlign = a" :aria-pressed="imageAlign === a"
+                  :class="['px-3 py-1.5 text-sm rounded-md border capitalize transition-colors', imageAlign === a ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600']">{{ a }}</button>
+              </div>
+            </div>
+            <div>
+              <span id="image-width-label" class="block text-sm font-medium mb-1">Width</span>
+              <div class="flex gap-1.5" role="group" aria-labelledby="image-width-label">
+                <button v-for="w in IMAGE_WIDTHS" :key="w" type="button" @click="imageWidthPct = w" :aria-pressed="imageWidthPct === w"
+                  :class="['px-3 py-1.5 text-sm rounded-md border transition-colors', imageWidthPct === w ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600']">{{ w }}%</button>
+              </div>
+            </div>
+          </div>
+          <label class="flex items-center gap-2 text-sm">
+            <input type="checkbox" v-model="imageFullWidth" class="rounded border-gray-300 text-blue-600 focus:ring-blue-500" />
+            Edge to edge (no side padding)
+          </label>
+          <p v-if="imageError" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ imageError }}</p>
         </div>
         <div class="flex gap-2 mt-4 justify-end">
           <button type="button"
             @click="closeImageEditor"
-            class="px-4 py-2 bg-gray-300 text-gray-700 rounded hover:bg-gray-400"
+            class="px-4 py-2 rounded bg-gray-200 text-gray-800 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600"
           >
             Cancel
           </button>
           <button type="button"
             @click="cropAndSaveImage"
-            class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 flex items-center gap-2"
-            :disabled="!imageCropSrc"
+            class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+            :disabled="!imageCropSrc || imageSaving"
           >
             <font-awesome-icon v-if="imageCropModified && showCropPreview" :icon="['fas', 'check']" class="w-4 h-4" />
             <font-awesome-icon v-else-if="imageCropModified && !showCropPreview" :icon="['fas', 'eye']" class="w-4 h-4" />
@@ -3833,13 +4939,15 @@ function insertTokenIntoEditor(token) {
     </div>
     
     <!-- Button Editor Modal -->
-    <div v-if="showButtonEditor" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+    <Teleport defer :to="panelTarget">
+    <div v-if="showButtonEditor" data-builder-dialog role="dialog" :aria-modal="panelMode ? undefined : 'true'" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
       <div class="bg-white dark:bg-gray-800 rounded-lg p-6 w-96 max-w-full">
         <h3 class="text-lg font-medium mb-4 text-gray-900 dark:text-gray-100">Edit Button</h3>
         <div class="space-y-4">
           <div>
-            <label class="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">Button Text</label>
+            <label for="button-text" class="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">Button Text</label>
             <input
+              id="button-text"
               v-model="buttonText"
               type="text"
               class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded"
@@ -3847,14 +4955,35 @@ function insertTokenIntoEditor(token) {
             />
           </div>
           <div>
-            <label class="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">Link URL</label>
+            <label for="button-url" class="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">Link URL</label>
             <input
+              id="button-url"
               v-model="buttonUrl"
               type="url"
               class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded"
               placeholder="https://example.com"
+              :aria-describedby="buttonUrlWarning ? 'button-url-warning' : undefined"
             />
+            <p v-if="buttonUrlWarning" id="button-url-warning" class="mt-1 text-xs text-amber-700 dark:text-amber-400">{{ buttonUrlWarning }}</p>
           </div>
+          <div>
+            <span id="button-align-label" class="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">Alignment</span>
+            <div class="flex gap-1.5" role="group" aria-labelledby="button-align-label">
+              <button v-for="a in ['left', 'center', 'right']" :key="a" type="button" @click="buttonAlign = a" :aria-pressed="buttonAlign === a"
+                :class="['px-3 py-1.5 text-sm rounded-md border capitalize transition-colors', buttonAlign === a ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600']">{{ a }}</button>
+            </div>
+          </div>
+          <div>
+            <span id="button-shape-label" class="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">Shape</span>
+            <div class="flex gap-1.5" role="group" aria-labelledby="button-shape-label">
+              <button v-for="shape in BUTTON_SHAPES" :key="shape.label" type="button" @click="buttonRadius = shape.value" :aria-pressed="buttonRadius === shape.value"
+                :class="['px-3 py-1.5 text-sm rounded-md border transition-colors', buttonRadius === shape.value ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600']">{{ shape.label }}</button>
+            </div>
+          </div>
+          <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+            <input v-model="buttonFullWidth" type="checkbox" class="rounded border-gray-300 text-blue-600 focus:ring-blue-500" />
+            Full width
+          </label>
           <div>
             <label class="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">Text Color</label>
             <ColorPicker v-model="buttonTextColor" :showAlpha="false" />
@@ -3864,50 +4993,69 @@ function insertTokenIntoEditor(token) {
             <ColorPicker v-model="buttonBackground" :showAlpha="false" />
           </div>
         </div>
-        <div class="flex gap-2 mt-4">
+        <div class="flex gap-2 mt-4 justify-end">
+          <button type="button"
+            @click="cancelButtonEdit"
+            class="px-4 py-2 rounded bg-gray-200 text-gray-800 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600"
+          >
+            Cancel
+          </button>
           <button type="button"
             @click="saveButtonChanges"
             class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
           >
             Save
           </button>
-          <button type="button"
-            @click="showButtonEditor = false"
-            class="px-4 py-2 bg-gray-300 dark:bg-gray-600 text-gray-700 dark:text-gray-100 rounded hover:bg-gray-400"
-          >
-            Cancel
-          </button>
         </div>
       </div>
     </div>
+    </Teleport>
 
     <!-- Block Settings Modal -->
-    <div v-if="showBlockSettings" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+    <Teleport defer :to="panelTarget">
+    <div v-if="showBlockSettings" data-builder-dialog role="dialog" :aria-modal="panelMode ? undefined : 'true'" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
       <div class="bg-white dark:bg-gray-800 rounded-lg p-6 w-[32rem] max-w-full">
         <h3 class="text-lg font-medium mb-4 text-gray-900 dark:text-gray-100">Block Settings</h3>
         <div class="space-y-4">
-          <!-- Margin -->
-          <div>
-            <label class="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">Margin</label>
-            <input
-              v-model="blockMargin"
-              type="text"
-              class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded"
-              placeholder="e.g., 0, 10px, 10px 20px"
-            />
-            <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">Space outside the block (top right bottom left)</p>
-          </div>
-
-          <!-- Padding -->
-          <div>
-            <label class="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">Padding</label>
-            <input
-              v-model="blockPadding"
-              type="text"
-              class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded"
-              placeholder="e.g., 15px 35px"
-            />
-            <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">Space inside the block (top right bottom left)</p>
+          <!-- Spacing presets (custom CSS value still available) -->
+          <div v-for="field in spacingFields" :key="field.key">
+            <span :id="`spacing-${field.key}`" class="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">{{ field.label }}</span>
+            <div class="flex flex-wrap gap-1.5" role="group" :aria-labelledby="`spacing-${field.key}`">
+              <button
+                v-for="preset in field.presets"
+                :key="preset.label"
+                type="button"
+                @click="field.model.value = preset.value; field.custom.value = false"
+                :aria-pressed="!field.custom.value && field.model.value === preset.value"
+                :class="[
+                  'px-3 py-1.5 text-sm rounded-md border transition-colors',
+                  !field.custom.value && field.model.value === preset.value
+                    ? 'bg-blue-600 border-blue-600 text-white'
+                    : 'bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600'
+                ]"
+              >{{ preset.label }}</button>
+              <button
+                type="button"
+                @click="field.custom.value = true"
+                :aria-pressed="field.custom.value || !field.presets.some(p => p.value === field.model.value)"
+                :class="[
+                  'px-3 py-1.5 text-sm rounded-md border transition-colors',
+                  field.custom.value || !field.presets.some(p => p.value === field.model.value)
+                    ? 'bg-blue-600 border-blue-600 text-white'
+                    : 'bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600'
+                ]"
+              >Custom</button>
+            </div>
+            <div v-if="field.custom.value || !field.presets.some(p => p.value === field.model.value)" class="mt-2">
+              <input
+                v-model="field.model.value"
+                type="text"
+                :aria-label="`${field.label} (CSS value)`"
+                class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded"
+                :placeholder="field.placeholder"
+              />
+              <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">{{ field.help }}</p>
+            </div>
           </div>
 
           <!-- Background Color -->
@@ -4010,34 +5158,39 @@ function insertTokenIntoEditor(token) {
         <div class="flex gap-2 mt-6 justify-end">
           <button type="button"
             @click="cancelBlockSettings"
-            class="px-4 py-2 bg-gray-300 dark:bg-gray-600 text-gray-700 dark:text-gray-100 rounded hover:bg-gray-400"
+            class="px-4 py-2 rounded bg-gray-200 text-gray-800 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600"
           >
             Cancel
           </button>
           <button type="button"
             @click="saveBlockSettings"
-            class="px-4 py-2 bg-purple-600 text-white rounded hover:bg-purple-700"
+            class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
           >
             Apply Settings
           </button>
         </div>
       </div>
     </div>
+    </Teleport>
 
-    <!-- Text/Heading Editor Modal -->
-    <div v-if="showTextEditor" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4" @click="handleModalBackdropClick" @keydown.esc="cancelTextEdit">
+    <!-- Text/Heading Editor Modal (always a modal: the rich-text editor needs the room) -->
+    <Teleport to="body">
+    <div v-if="showTextEditor" data-builder-dialog role="dialog" aria-modal="true" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4" @click="handleModalBackdropClick" @keydown.esc="cancelTextEdit">
       <div class="bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 rounded-lg p-6 w-[64rem] max-w-full max-h-full overflow-y-auto" @click.stop>
-        <h3 class="text-lg font-medium mb-4">Edit Content</h3>
+        <h3 class="text-lg font-medium mb-4 text-gray-900 dark:text-gray-100">{{ currentEditingBlock?.type === 'text' ? 'Edit Text' : currentEditingBlock?.type === 'heading' ? 'Edit Heading' : 'Edit Content' }}</h3>
         <!-- Personalization Tokens for Text block only -->
-        <div v-if="currentEditingBlock && currentEditingBlock.type === 'text'" class="mb-4">
-          <div class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Insert Personalization Tokens:</div>
+        <div v-if="currentEditingBlock && currentEditingBlock.type === 'text'" class="mb-4 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 p-3">
+          <div class="text-sm font-medium text-gray-800 dark:text-gray-100">Personalize</div>
+          <p class="text-xs text-gray-600 dark:text-gray-300 mb-2">Inserts a placeholder that is replaced with each subscriber's details, or the send date, when the email is sent.</p>
           <div class="flex flex-wrap gap-2">
             <button type="button"
               v-for="token in personalizationTokens"
               :key="token"
               @click="insertTokenIntoEditor(token)"
-              class="px-2 py-1 text-xs bg-yellow-100 dark:bg-yellow-900 text-yellow-800 dark:text-yellow-100 rounded hover:bg-yellow-200 dark:hover:bg-yellow-800 transition-colors"
+              :title="`Insert {{ ${token} }}`"
+              class="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs bg-white dark:bg-gray-800 border border-amber-300 dark:border-amber-700 text-gray-800 dark:text-gray-100 rounded-full hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors"
             >
+              <span aria-hidden="true" class="font-mono text-amber-700 dark:text-amber-400">+</span>
               {{ token.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase()) }}
             </button>
           </div>
@@ -4048,7 +5201,7 @@ function insertTokenIntoEditor(token) {
         <div class="flex gap-2 mt-4 justify-end">
           <button type="button"
             @click="cancelTextEdit"
-            class="px-4 py-2 bg-gray-300 dark:bg-gray-700 text-gray-700 dark:text-gray-200 rounded hover:bg-gray-400"
+            class="px-4 py-2 rounded bg-gray-200 text-gray-800 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600"
           >
             Cancel
           </button>
@@ -4061,70 +5214,76 @@ function insertTokenIntoEditor(token) {
         </div>
       </div>
     </div>
+    </Teleport>
 
     <!-- Columns Editor Modal -->
-    <div v-if="showColumnEditor" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-      <div class="bg-white dark:bg-gray-800 rounded-lg p-6 w-[40rem] max-w-full">
-        <h3 class="text-lg font-medium mb-4">Edit Columns</h3>
+    <Teleport defer :to="panelTarget">
+    <div v-if="showColumnEditor" data-builder-dialog role="dialog" :aria-modal="panelMode ? undefined : 'true'" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+      <div class="bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 rounded-lg p-6 w-[32rem] max-w-full">
+        <h3 class="text-lg font-medium mb-4 text-gray-900 dark:text-gray-100">Edit Columns</h3>
         <div class="space-y-4">
-          <div>
-            <label class="block text-sm font-medium mb-1">Column Gap (e.g., 20px)</label>
-            <input type="text" v-model="columnGap" class="dark:bg-gray-800 w-full p-2 border border-gray-300 rounded" />
+          <div class="flex flex-wrap gap-6">
+            <div>
+              <span id="columns-count-label" class="block text-sm font-medium mb-1">Columns</span>
+              <div class="flex gap-1.5" role="group" aria-labelledby="columns-count-label">
+                <button v-for="n in [1, 2, 3]" :key="n" type="button" @click="columnCount = n" :aria-pressed="columnCount === n" :data-columns-count="n"
+                  :class="['px-3 py-1.5 text-sm rounded-md border transition-colors', columnCount === n ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600']">{{ n }}</button>
+              </div>
+            </div>
+            <div>
+              <label for="grid-rows" class="block text-sm font-medium mb-1">Rows</label>
+              <input id="grid-rows" type="number" min="1" max="30" v-model.number="gridRowCount" class="w-20 p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded" />
+            </div>
           </div>
-          <div class="text-xs text-gray-500 dark:text-gray-400">Tip: Drag blocks from the left panel directly into each column on the email canvas. Modal only controls spacing.</div>
+          <p class="-mt-2 text-xs text-gray-500 dark:text-gray-400">Fewer columns moves the removed columns' blocks into the last remaining column. Fewer rows removes the last rows (Cancel puts them back).</p>
+          <div v-if="columnCount === 2">
+            <span id="columns-layout-label" class="block text-sm font-medium mb-1">Widths</span>
+            <div class="flex gap-1.5" role="group" aria-labelledby="columns-layout-label">
+              <button v-for="l in COLUMN_LAYOUTS" :key="l.value" type="button" @click="columnLayout = l.value" :aria-pressed="columnLayout === l.value"
+                :class="['px-3 py-1.5 text-sm rounded-md border transition-colors', columnLayout === l.value ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600']">{{ l.label }}</button>
+            </div>
+          </div>
+          <div class="flex flex-wrap gap-6">
+            <div>
+              <span id="grid-align-label" class="block text-sm font-medium mb-1">Align content</span>
+              <div class="flex gap-1.5" role="group" aria-labelledby="grid-align-label">
+                <button v-for="a in ['left', 'center']" :key="a" type="button" @click="gridAlign = a" :aria-pressed="gridAlign === a"
+                  :class="[...['px-3 py-1.5 text-sm rounded-md border transition-colors', gridAlign === a ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600'], 'capitalize']">{{ a }}</button>
+              </div>
+            </div>
+            <div>
+              <span id="grid-valign-label" class="block text-sm font-medium mb-1">Vertical</span>
+              <div class="flex gap-1.5" role="group" aria-labelledby="grid-valign-label">
+                <button v-for="v in [{ value: 'top', label: 'Top' }, { value: 'middle', label: 'Middle' }]" :key="v.value" type="button" @click="gridValign = v.value" :aria-pressed="gridValign === v.value"
+                  :class="['px-3 py-1.5 text-sm rounded-md border transition-colors', gridValign === v.value ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600']">{{ v.label }}</button>
+              </div>
+            </div>
+          </div>
+          <label class="flex items-center gap-2 text-sm">
+            <input v-model="gridRowLines" type="checkbox" data-setting="row-lines" class="rounded border-gray-300 text-blue-600 focus:ring-blue-500" />
+            Lines between rows (Table List look)
+          </label>
+          <label class="flex items-center gap-2 text-sm" :class="{ 'opacity-50': columnCount === 1 }">
+            <input v-model="columnStack" type="checkbox" :disabled="columnCount === 1" class="rounded border-gray-300 text-blue-600 focus:ring-blue-500" />
+            Stack columns on phones
+          </label>
+          <div v-if="!gridRowLines">
+            <label for="columns-gap" class="block text-sm font-medium mb-1">Space between cells</label>
+            <input id="columns-gap" type="text" v-model="columnGap" placeholder="20px" class="w-32 p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded" />
+          </div>
+          <p class="text-xs text-gray-500 dark:text-gray-400">Add content with the "+ Add block" menu in each cell, or drag blocks from the block list into a cell. Columns and rows can also be added or removed under the grid.</p>
         </div>
         <div class="flex gap-2 mt-5 justify-end">
-          <button type="button" @click="cancelColumnEdit" class="px-4 py-2 bg-gray-300 text-gray-700 rounded hover:bg-gray-400">Cancel</button>
+          <button type="button" @click="cancelColumnEdit" class="px-4 py-2 rounded bg-gray-200 text-gray-800 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">Cancel</button>
           <button type="button" @click="saveColumnChanges" class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700">Save</button>
         </div>
       </div>
     </div>
-
-    <!-- Table List Editor Modal -->
-    <div v-if="showTableListEditor" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-      <div class="bg-white dark:bg-gray-800 rounded-lg p-6 w-[40rem] max-w-full">
-        <h3 class="text-lg font-medium mb-4 dark:text-gray-100">Edit Table List</h3>
-        <div class="space-y-4">
-          <div>
-            <label class="block text-sm font-medium mb-1 dark:text-gray-300">Number of Rows</label>
-            <input type="number" v-model.number="tableListRowCount" min="1" max="10" class="dark:bg-gray-700 dark:text-gray-100 w-full p-2 border border-gray-300 dark:border-gray-600 rounded" />
-            <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">Each row contains 2 columns</p>
-          </div>
-          
-          <div class="grid grid-cols-2 gap-3">
-            <div>
-              <label class="block text-sm font-medium mb-1 dark:text-gray-300">Column 1 Width</label>
-              <input type="text" v-model="tableListCol1Width" class="dark:bg-gray-700 dark:text-gray-100 w-full p-2 border border-gray-300 dark:border-gray-600 rounded" placeholder="50%" />
-            </div>
-            <div>
-              <label class="block text-sm font-medium mb-1 dark:text-gray-300">Column 2 Width</label>
-              <input type="text" v-model="tableListCol2Width" class="dark:bg-gray-700 dark:text-gray-100 w-full p-2 border border-gray-300 dark:border-gray-600 rounded" placeholder="50%" />
-            </div>
-          </div>
-          <p class="text-xs text-gray-500 dark:text-gray-400 -mt-2">Use percentages (e.g., 30%, 70%) or pixels (e.g., 200px, 400px)</p>
-          
-          <div>
-            <label class="block text-sm font-medium mb-1 dark:text-gray-300">Row Gap (e.g., 10px)</label>
-            <input type="text" v-model="tableListGap" class="dark:bg-gray-700 dark:text-gray-100 w-full p-2 border border-gray-300 dark:border-gray-600 rounded" />
-          </div>
-          <div>
-            <label class="block text-sm font-medium mb-1 dark:text-gray-300">Max Cell Height (e.g., 60px)</label>
-            <input type="text" v-model="tableListMaxHeight" class="dark:bg-gray-700 dark:text-gray-100 w-full p-2 border border-gray-300 dark:border-gray-600 rounded" />
-            <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">Maximum height for each cell to keep content compact</p>
-          </div>
-          <div class="text-xs text-gray-500 dark:text-gray-400 border-t pt-3">
-            <strong>Tip:</strong> Drag blocks from the left panel directly into each cell on the email canvas. This creates a compact, 2-column table layout with controlled height and custom widths.
-          </div>
-        </div>
-        <div class="flex gap-2 mt-5 justify-end">
-          <button type="button" @click="cancelTableListEdit" class="px-4 py-2 bg-gray-300 text-gray-700 rounded hover:bg-gray-400">Cancel</button>
-          <button type="button" @click="saveTableListChanges" class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700">Save</button>
-        </div>
-      </div>
-    </div>
+    </Teleport>
 
     <!-- Header Editor Modal -->
-    <div v-if="showHeaderEditor" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-2 sm:p-4">
+    <Teleport defer :to="panelTarget">
+    <div v-if="showHeaderEditor" data-builder-dialog role="dialog" :aria-modal="panelMode ? undefined : 'true'" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-2 sm:p-4">
       <div role="dialog" aria-modal="true" aria-labelledby="header-editor-title" class="bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-100 rounded-lg shadow-xl w-[40rem] max-w-full max-h-[calc(100vh-1rem)] sm:max-h-[90vh] flex flex-col">
         <!-- Modal header -->
         <div class="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-gray-200 dark:border-gray-700">
@@ -4134,11 +5293,18 @@ function insertTokenIntoEditor(token) {
           </button>
         </div>
 
+        <!-- Tabs: the three sections made this dialog about 900px tall -->
+        <div class="px-4 sm:px-6 border-b border-gray-200 dark:border-gray-700 flex gap-4" role="tablist" aria-label="Header settings">
+          <button v-for="tab in ['content', 'logo', 'style']" :key="tab" type="button" role="tab"
+            :id="`header-tab-${tab}`" :aria-selected="headerTab === tab" :aria-controls="`header-panel-${tab}`"
+            @click="headerTab = tab"
+            :class="['py-2.5 -mb-px border-b-2 text-sm font-medium capitalize transition-colors', headerTab === tab ? 'border-blue-600 text-blue-600 dark:text-blue-400 dark:border-blue-400' : 'border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200']">{{ tab }}</button>
+        </div>
         <!-- Modal body -->
         <div class="p-4 sm:p-6 space-y-6 overflow-y-auto">
           <!-- Content -->
-          <section aria-labelledby="header-editor-content-heading">
-            <h4 id="header-editor-content-heading" class="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-3">Content</h4>
+          <section v-show="headerTab === 'content'" id="header-panel-content" role="tabpanel" aria-labelledby="header-tab-content">
+            <h4 id="header-editor-content-heading" class="sr-only">Content</h4>
             <div class="space-y-5">
               <div>
                 <label for="header-title-input" class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Title</label>
@@ -4174,6 +5340,7 @@ function insertTokenIntoEditor(token) {
               <div>
                 <label for="header-subtitle-input" class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Subtitle</label>
                 <input id="header-subtitle-input" v-model="headerSubtitle" type="text" class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:text-gray-300 dark:bg-gray-800 rounded focus:border-blue-500 focus:ring-blue-500" placeholder="Your weekly dose of updates (optional)" />
+                <p class="mt-1 text-xs text-gray-500 dark:text-gray-400" v-pre>Tip: <code>{{ current_date }}</code> and <code>{{ current_year }}</code> become the send date.</p>
                 <div class="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900/50 p-2" role="group" aria-label="Subtitle formatting">
                   <span class="text-xs font-medium text-gray-600 dark:text-gray-300">Font size</span>
                   <div class="flex items-center gap-1" role="group" aria-label="Subtitle font size">
@@ -4187,17 +5354,22 @@ function insertTokenIntoEditor(token) {
           </section>
 
           <!-- Logo -->
-          <section aria-labelledby="header-editor-logo-heading">
-            <h4 id="header-editor-logo-heading" class="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-3">Logo</h4>
+          <section v-show="headerTab === 'logo'" id="header-panel-logo" role="tabpanel" aria-labelledby="header-tab-logo">
+            <h4 id="header-editor-logo-heading" class="sr-only">Logo</h4>
             <div class="space-y-3">
-              <input
-                type="file"
-                accept="image/*"
-                @change="handleHeaderLogoUpload"
-                class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded text-sm text-gray-600 dark:text-gray-300 bg-white dark:bg-gray-800 file:mr-3 file:py-1 file:px-3 file:rounded file:border-0 file:bg-gray-100 dark:file:bg-gray-700 file:text-gray-700 dark:file:text-gray-200 file:text-sm"
-              />
-              <div>
-                <button type="button" @click="openLogoLibrary" class="px-3 py-1.5 text-sm bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 transition-colors">Browse Library</button>
+              <div class="flex flex-col sm:flex-row gap-2">
+                <label
+                  class="flex-1 flex items-center justify-center gap-2 py-4 rounded-lg border-2 border-dashed cursor-pointer text-sm font-medium transition-colors"
+                  :class="headerLogoDragOver ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20' : 'border-gray-300 dark:border-gray-600 hover:border-blue-400 hover:bg-gray-50 dark:hover:bg-gray-700/50'"
+                  @dragover.prevent="headerLogoDragOver = true"
+                  @dragleave="headerLogoDragOver = false"
+                  @drop.prevent="onHeaderLogoDrop"
+                >
+                  <font-awesome-icon :icon="['fas', 'upload']" class="w-4 h-4 text-gray-400" aria-hidden="true" />
+                  {{ headerLogo ? 'Replace logo' : 'Upload a logo (or drop it here)' }}
+                  <input type="file" accept="image/*" class="sr-only" @change="handleHeaderLogoUpload" />
+                </label>
+                <button type="button" @click="openLogoLibrary" class="px-4 py-2 text-sm bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded-lg border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 transition-colors">Choose from library</button>
               </div>
               <div class="flex items-center gap-2">
                 <input
@@ -4242,8 +5414,8 @@ function insertTokenIntoEditor(token) {
           </section>
 
           <!-- Style -->
-          <section aria-labelledby="header-editor-style-heading">
-            <h4 id="header-editor-style-heading" class="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-3">Style</h4>
+          <section v-show="headerTab === 'style'" id="header-panel-style" role="tabpanel" aria-labelledby="header-tab-style">
+            <h4 id="header-editor-style-heading" class="sr-only">Style</h4>
             <div>
               <label class="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">Text Color</label>
               <ColorPicker v-model="headerTextColor" :showAlpha="false" />
@@ -4258,9 +5430,10 @@ function insertTokenIntoEditor(token) {
         </div>
       </div>
     </div>
+    </Teleport>
 
     <!-- Logo Library Modal -->
-    <div v-if="showLogoLibrary" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4" @click="closeLogoLibrary">
+    <div v-if="showLogoLibrary" data-builder-dialog role="dialog" aria-modal="true" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4" @click="closeLogoLibrary">
       <div class="bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 rounded-lg shadow-xl w-[64rem] max-w-full max-h-[90vh] overflow-y-auto" @click.stop>
         <div class="flex items-center justify-between p-4 border-b dark:border-gray-700">
           <h3 class="text-lg font-medium">Logo Library</h3>
@@ -4290,7 +5463,8 @@ function insertTokenIntoEditor(token) {
     </div>
 
     <!-- Footer Editor Modal -->
-    <div v-if="showFooterEditor" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+    <Teleport defer :to="panelTarget">
+    <div v-if="showFooterEditor" data-builder-dialog role="dialog" :aria-modal="panelMode ? undefined : 'true'" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
       <div class="bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-100 rounded-lg p-6 w-[32rem] max-w-full max-h-[90vh] overflow-y-auto">
         <h3 class="text-lg font-medium mb-4">Edit Footer</h3>
         <div class="space-y-4">
@@ -4307,14 +5481,114 @@ function insertTokenIntoEditor(token) {
           <div>
             <label class="block text-sm font-medium mb-1 dark:text-gray-300 text-gray-600">Copyright</label>
             <input v-model="footerCopyright" type="text" class="w-full p-2 border border-gray-300 dark:text-gray-300 dark:bg-gray-800 rounded" />
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400" v-pre><code>{{ current_year }}</code> and <code>{{ current_date }}</code> become the send date.</p>
           </div>
         </div>
         <div class="flex gap-2 mt-4 justify-end">
-          <button type="button" @click="cancelFooterEdit" class="px-4 py-2 bg-gray-300 text-gray-700 rounded hover:bg-gray-400">Cancel</button>
+          <button type="button" @click="cancelFooterEdit" class="px-4 py-2 rounded bg-gray-200 text-gray-800 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">Cancel</button>
           <button type="button" @click="saveFooterChanges" class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700">Save</button>
         </div>
       </div>
     </div>
+    </Teleport>
+    <!-- Notice bar (z-40: under open dialogs so it never covers their buttons) -->
+    <div v-if="notice" role="status" aria-live="polite"
+      class="fixed bottom-28 left-1/2 -translate-x-1/2 z-40 flex items-center gap-4 rounded-lg bg-gray-900 text-white text-sm px-4 py-3 shadow-xl max-w-[calc(100vw-2rem)]">
+      <span>{{ notice.text }}</span>
+      <button v-if="notice.actionLabel" type="button" @click="notice.action && notice.action()"
+        class="font-semibold text-blue-300 hover:text-blue-200 underline-offset-2 hover:underline">{{ notice.actionLabel }}</button>
+      <button type="button" @click="hideNotice" class="text-gray-400 hover:text-white" aria-label="Dismiss">×</button>
+    </div>
+
+    <!-- Heading Editor -->
+    <Teleport defer :to="panelTarget">
+    <div v-if="showHeadingEditor" data-builder-dialog role="dialog" :aria-modal="panelMode ? undefined : 'true'" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+      <div class="bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 rounded-lg p-6 w-[32rem] max-w-full" @click.stop>
+        <h3 class="text-lg font-medium mb-4 text-gray-900 dark:text-gray-100">Edit Heading</h3>
+        <div class="space-y-4">
+          <div>
+            <label for="heading-text" class="block text-sm font-medium mb-1">Text</label>
+            <input id="heading-text" v-model="headingText" type="text" @keydown.enter.prevent="saveHeadingChanges"
+              class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded" />
+            <p v-if="headingHasFormatting" class="mt-1 text-xs text-amber-700 dark:text-amber-400">
+              This heading has formatting (such as a link or bold text) that saving here removes.
+              <button type="button" class="underline font-medium" @click="editHeadingWithFormatting">Edit with formatting</button>
+            </p>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <span id="heading-level-label" class="block text-sm font-medium mb-1">Level</span>
+              <div class="flex gap-1.5" role="group" aria-labelledby="heading-level-label">
+                <button v-for="lvl in [1, 2, 3]" :key="lvl" type="button" @click="headingLevel = lvl" :aria-pressed="headingLevel === lvl"
+                  :class="['px-3 py-1.5 text-sm rounded-md border font-semibold transition-colors', headingLevel === lvl ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600']">H{{ lvl }}</button>
+              </div>
+            </div>
+            <div>
+              <span id="heading-align-label" class="block text-sm font-medium mb-1">Alignment</span>
+              <div class="flex gap-1.5" role="group" aria-labelledby="heading-align-label">
+                <button v-for="a in ['left', 'center', 'right']" :key="a" type="button" @click="headingAlign = a" :aria-pressed="headingAlign === a"
+                  :class="['px-3 py-1.5 text-sm rounded-md border capitalize transition-colors', headingAlign === a ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600']">{{ a }}</button>
+              </div>
+            </div>
+          </div>
+          <div>
+            <span class="block text-sm font-medium mb-1">Color</span>
+            <ColorPicker v-model="headingColor" :showAlpha="false" />
+          </div>
+          <div class="rounded border border-gray-200 dark:border-gray-600 bg-white p-4" aria-hidden="true">
+            <div :style="{ textAlign: headingAlign, color: headingColor, fontSize: HEADING_SIZES[headingLevel], fontWeight: 600, lineHeight: 1.3 }">{{ headingText || 'Heading' }}</div>
+          </div>
+        </div>
+        <div class="flex gap-2 mt-5 justify-end">
+          <button type="button" @click="cancelHeadingEdit" class="px-4 py-2 rounded bg-gray-200 text-gray-800 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">Cancel</button>
+          <button type="button" @click="saveHeadingChanges" class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700">Save</button>
+        </div>
+      </div>
+    </div>
+    </Teleport>
+
+    <!-- Divider / Spacer Editor -->
+    <Teleport defer :to="panelTarget">
+    <div v-if="showLineEditor" data-builder-dialog role="dialog" :aria-modal="panelMode ? undefined : 'true'" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+      <div class="bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 rounded-lg p-6 w-96 max-w-full" @click.stop>
+        <h3 class="text-lg font-medium mb-4 text-gray-900 dark:text-gray-100">{{ showLineEditor === 'divider' ? 'Edit Divider' : 'Edit Spacer' }}</h3>
+        <div v-if="showLineEditor === 'divider'" class="space-y-4">
+          <div>
+            <label for="divider-style" class="block text-sm font-medium mb-1">Style</label>
+            <select id="divider-style" v-model="dividerStyle" class="w-full border border-gray-300 dark:border-gray-600 dark:bg-gray-700 rounded px-3 py-2">
+              <option value="solid">Solid</option>
+              <option value="dashed">Dashed</option>
+              <option value="dotted">Dotted</option>
+            </select>
+          </div>
+          <div>
+            <label for="divider-thickness" class="block text-sm font-medium mb-1">Thickness: {{ dividerThickness }}px</label>
+            <input id="divider-thickness" v-model.number="dividerThickness" type="range" min="1" max="10" class="w-full" />
+          </div>
+          <div>
+            <label for="divider-width" class="block text-sm font-medium mb-1">Width: {{ dividerWidth }}%</label>
+            <input id="divider-width" v-model.number="dividerWidth" type="range" min="10" max="100" step="5" class="w-full" />
+          </div>
+          <div>
+            <span class="block text-sm font-medium mb-1">Color</span>
+            <ColorPicker v-model="dividerColor" :showAlpha="false" />
+          </div>
+          <div class="rounded border border-gray-200 dark:border-gray-600 bg-white p-3" aria-hidden="true">
+            <hr :style="{ border: 'none', borderTop: `${dividerThickness}px ${dividerStyle} ${dividerColor}`, width: `${dividerWidth}%`, margin: '8px auto' }" />
+          </div>
+        </div>
+        <div v-else>
+          <label for="spacer-height" class="block text-sm font-medium mb-1">Height: {{ spacerHeight }}px</label>
+          <input id="spacer-height" v-model.number="spacerHeight" type="range" min="4" max="200" step="4" class="w-full" />
+        </div>
+        <div class="flex gap-2 mt-5 justify-end">
+          <button type="button" @click="cancelLineEdit" class="px-4 py-2 rounded bg-gray-200 text-gray-800 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">Cancel</button>
+          <button type="button" @click="saveLineChanges" class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700">Save</button>
+        </div>
+      </div>
+    </div>
+    </Teleport>
+    </Teleport>
   </div>
 
   
@@ -4422,7 +5696,7 @@ function insertTokenIntoEditor(token) {
   overflow: hidden; /* Contains the floated drop cap */
 }
 
-@media screen and (max-width: 600px) {
+@media screen and (max-width: 700px) {
   .email-canvas p.has-dropcap:first-letter,
   .email-preview p.has-dropcap:first-letter {
     font-size: 2.5em;
@@ -4475,5 +5749,76 @@ function insertTokenIntoEditor(token) {
   pointer-events: none;
   position: absolute;
   z-index: 2;
+}
+/* Source editor: highlighted <pre> under a transparent textarea. Every metric
+   that affects wrapping (font, padding, wrap, scrollbar) must match. */
+.source-editor-layer {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 12px 14px;
+  border: 0;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.55;
+  letter-spacing: 0;
+  tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  overflow-x: hidden;
+  overflow-y: scroll;
+  color: #1f2937;
+  background: transparent;
+}
+.source-editor-input {
+  resize: none;
+  color: transparent;
+  caret-color: #111827;
+  outline: none;
+  box-shadow: none;
+}
+.source-editor-input:focus { outline: none; box-shadow: none; }
+.source-editor-input::placeholder { color: #9ca3af; }
+.source-editor-input::selection { background: rgba(59, 130, 246, 0.3); }
+.source-editor .hl-tag { color: #b91c1c; }
+.source-editor .hl-punct { color: #6b7280; }
+.source-editor .hl-attr { color: #92400e; }
+.source-editor .hl-value { color: #047857; }
+.source-editor .hl-comment { color: #6b7280; font-style: italic; }
+.source-editor .hl-token { color: #6d28d9; background: rgba(109, 40, 217, 0.08); border-radius: 2px; }
+.dark .source-editor-layer { color: #e5e7eb; }
+.dark .source-editor-input { caret-color: #f9fafb; color: transparent; }
+.dark .source-editor .hl-tag { color: #f87171; }
+.dark .source-editor .hl-punct { color: #9ca3af; }
+.dark .source-editor .hl-attr { color: #fbbf24; }
+.dark .source-editor .hl-value { color: #6ee7b7; }
+.dark .source-editor .hl-comment { color: #9ca3af; }
+.dark .source-editor .hl-token { color: #c4b5fd; background: rgba(196, 181, 253, 0.12); }
+/* Block editors rendered in the settings panel (panel mode): same markup as the
+   modal, minus the overlay and the floating box. */
+.builder-panel-target > [data-builder-dialog] {
+  position: static !important;
+  inset: auto !important;
+  display: block !important;
+  background: transparent !important;
+  padding: 0 !important;
+  z-index: auto !important;
+}
+.builder-panel-target > [data-builder-dialog] > div {
+  width: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 16px !important;
+  overflow: visible !important;
+}
+.builder-panel-target > [data-builder-dialog] > div > h3:first-child {
+  font-size: 1rem;
+  margin-bottom: 0.75rem;
 }
 </style>

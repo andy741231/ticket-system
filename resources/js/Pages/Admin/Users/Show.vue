@@ -1,5 +1,5 @@
 <script setup>
-import { Head, Link } from '@inertiajs/vue3';
+import { Head, Link, router } from '@inertiajs/vue3';
 import Avatar from '@/Components/Avatar.vue';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import PrimaryButton from '@/Components/PrimaryButton.vue';
@@ -7,6 +7,7 @@ import DangerButton from '@/Components/DangerButton.vue';
 import { computed } from 'vue';
 import RbacRoleBadge from '@/Components/Rbac/RbacRoleBadge.vue';
 import { useHasAny, useAppContext } from '@/Extensions/useAuthz';
+import { confirmDialog } from '@/Utils/dialog';
 
 const props = defineProps({
     user: {
@@ -51,6 +52,10 @@ const getStatusBadgeClass = (status) => {
 
 const canManageOverrides = useHasAny(['admin.rbac.overrides.manage']);
 const { currentTeamId } = useAppContext();
+const deleteUser = async () => {
+    if (!(await confirmDialog('Are you sure you want to delete this user?', { title: 'Delete user', danger: true, confirmText: 'Delete' }))) return;
+    router.delete(route('admin.users.destroy', props.user.id));
+};
 </script>
 
 <template>
@@ -73,20 +78,18 @@ const { currentTeamId } = useAppContext();
                     >
                         Edit User
                     </Link>
-                    <Link 
+                    <button 
                         v-if="can.delete && $page.props.auth.user.id !== user.id" 
-                        :href="route('admin.users.destroy', user.id)" 
-                        method="delete"
-                        as="button"
+                        type="button"
+                        @click="deleteUser"
                         class="inline-flex items-center px-4 py-2 bg-red-600 dark:bg-red-500 border border-transparent rounded-md font-semibold text-xs text-white uppercase tracking-widest hover:bg-red-700 dark:hover:bg-red-400 focus:bg-red-700 dark:focus:bg-red-400 active:bg-red-800 dark:active:bg-red-600 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2 dark:focus:ring-offset-gray-800 transition ease-in-out duration-150"
-                        onclick="return confirm('Are you sure you want to delete this user?')"
                     >
                         Delete User
-                    </Link>
+                    </button>
                     <Link 
                         v-if="canManageOverrides"
                         :href="route('admin.rbac.overrides.create', { user_id: user.id, team_id: currentTeamId })"
-                        class="inline-flex items-center px-4 py-2 bg-uh-teal border border-transparent rounded-md font-semibold text-xs text-white uppercase tracking-widest hover:bg-uh-teal/90 focus:outline-none focus:ring-2 focus:ring-uh-teal focus:ring-offset-2 dark:focus:ring-offset-gray-800 transition ease-in-out duration-150"
+                        class="inline-flex items-center px-4 py-2 bg-uh-green border border-transparent rounded-md font-semibold text-xs text-white uppercase tracking-widest hover:bg-uh-forest focus:outline-none focus:ring-2 focus:ring-uh-teal focus:ring-offset-2 dark:focus:ring-offset-gray-800 transition ease-in-out duration-150"
                     >
                         Create Override
                     </Link>

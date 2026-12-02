@@ -6,6 +6,7 @@ import { resolvePageComponent } from 'laravel-vite-plugin/inertia-helpers';
 import { createApp, h } from 'vue';
 import { ZiggyVue } from '../../vendor/tightenco/ziggy';
 import i18n from './i18n';
+import AppDialogHost from './Components/AppDialogHost.vue';
 
 // Font Awesome
 import { library } from '@fortawesome/fontawesome-svg-core';
@@ -133,7 +134,8 @@ createInertiaApp({
             import.meta.glob('./Pages/**/*.vue'),
         ),
     setup({ el, App, props, plugin }) {
-        const app = createApp({ render: () => h(App, props) });
+        // AppDialogHost renders the app-wide dialogs and toasts (utils/dialog.js) on every page
+        const app = createApp({ render: () => [h(App, props), h(AppDialogHost)] });
         
         // Register Font Awesome component globally
         app

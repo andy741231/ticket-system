@@ -3,6 +3,7 @@ import { ref } from 'vue';
 import { Head, Link, router } from '@inertiajs/vue3';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import { useAppContext, useHasAny } from '@/Extensions/useAuthz';
+import { confirmDialog } from '@/Utils/dialog';
 
 const props = defineProps({
   permissions: { type: Object, required: true }, // Laravel paginator
@@ -12,8 +13,8 @@ const props = defineProps({
 const { currentApp, currentAppSlug } = useAppContext();
 const canManageRbacPermissions = useHasAny(['admin.rbac.permissions.manage']);
 
-const confirmAndDelete = (id, label) => {
-  if (confirm(`Delete permission "${label}"? This cannot be undone.`)) {
+const confirmAndDelete = async (id, label) => {
+  if (await confirmDialog(`Delete permission "${label}"? This cannot be undone.`, { title: 'Delete permission', danger: true, confirmText: 'Delete' })) {
     router.delete(route('admin.rbac.permissions.destroy', id), { preserveScroll: true });
   }
 };
@@ -29,18 +30,20 @@ const submitSearch = () => {
 
   <AuthenticatedLayout>
     <template #header>
-      <div class="flex items-center justify-between">
-        <h2 class="text-xl font-semibold leading-tight text-gray-800 dark:text-gray-200">Permissions</h2>
-        <div class="flex items-center gap-3">
-          <div class="text-xs text-gray-600 dark:text-gray-300 flex items-center gap-1">
-            <span>Context:</span>
-            <span class="inline-flex items-center rounded-full border border-uh-gold bg-uh-cream px-2 py-0.5 text-uh-black">
-              <span v-if="currentApp">{{ currentApp.name }}</span>
-              <span v-else class="font-mono">{{ currentAppSlug || 'global' }}</span>
-            </span>
+      <div class="mx-auto max-w-7xl sm:px-6 lg:px-8">
+        <div class="flex items-center justify-between">
+          <h2 class="text-xl font-semibold leading-tight text-gray-800 dark:text-gray-200">Permissions</h2>
+          <div class="flex items-center gap-3">
+            <div class="text-xs text-gray-600 dark:text-gray-300 flex items-center gap-1">
+              <span>Context:</span>
+              <span class="inline-flex items-center rounded-full border border-uh-gold bg-uh-cream px-2 py-0.5 text-uh-black">
+                <span v-if="currentApp">{{ currentApp.name }}</span>
+                <span v-else class="font-mono">{{ currentAppSlug || 'global' }}</span>
+              </span>
+            </div>
+            <Link v-if="canManageRbacPermissions" :href="route('admin.rbac.permissions.create')" class="inline-flex items-center rounded-md bg-uh-green px-3 py-1.5 text-sm font-medium text-white shadow-sm hover:bg-uh-forest">Create Permission</Link>
+            <Link :href="route('admin.rbac.dashboard')" class="text-sm text-uh-teal hover:underline">Back to RBAC</Link>
           </div>
-          <Link v-if="canManageRbacPermissions" :href="route('admin.rbac.permissions.create')" class="inline-flex items-center rounded-md bg-uh-teal px-3 py-1.5 text-sm font-medium text-white shadow-sm hover:bg-uh-teal/90">Create Permission</Link>
-          <Link :href="route('admin.rbac.dashboard')" class="text-sm text-uh-teal hover:underline">Back to RBAC</Link>
         </div>
       </div>
     </template>
@@ -106,7 +109,7 @@ const submitSearch = () => {
               <div class="text-sm text-gray-500 dark:text-gray-400">Showing {{ permissions.from }}-{{ permissions.to }} of {{ permissions.total }}</div>
               <div class="flex gap-1">
                 <Link v-for="l in permissions.links" :key="l.url + l.label" :href="l.url || '#'" preserve-scroll class="px-3 py-1 rounded border text-sm"
-                      :class="[l.active ? 'bg-uh-teal text-white border-uh-teal' : 'border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800', !l.url && 'opacity-50 pointer-events-none']"
+                      :class="[l.active ? 'bg-uh-green text-white border-uh-green' : 'border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800', !l.url && 'opacity-50 pointer-events-none']"
                       v-html="l.label" />
               </div>
             </div>

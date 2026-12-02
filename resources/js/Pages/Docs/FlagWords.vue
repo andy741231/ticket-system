@@ -8,6 +8,7 @@ import PrimaryButton from '@/Components/PrimaryButton.vue';
 import SecondaryButton from '@/Components/SecondaryButton.vue';
 import DangerButton from '@/Components/DangerButton.vue';
 import Checkbox from '@/Components/Checkbox.vue';
+import { confirmDialog } from '@/Utils/dialog';
 import { ref, computed } from 'vue';
 import {
     PlusIcon,
@@ -56,8 +57,8 @@ const submit = () => {
     });
 };
 
-const destroy = (id) => {
-    if (confirm('Remove this flag word?')) {
+const destroy = async (id) => {
+    if (await confirmDialog('Remove this flag word?', { title: 'Remove flag word', danger: true, confirmText: 'Remove' })) {
         router.delete(route('docs.flag-words.destroy', id));
     }
 };
@@ -99,10 +100,10 @@ const clearSelection = () => { selectedIds.value = new Set(); };
 
 const bulkForm = useForm({ ids: [] });
 
-const bulkDestroy = () => {
+const bulkDestroy = async () => {
     const ids = Array.from(selectedIds.value);
     if (ids.length === 0) return;
-    if (!confirm(`Remove ${ids.length} flag word${ids.length === 1 ? '' : 's'}?`)) return;
+    if (!(await confirmDialog(`Remove ${ids.length} flag word${ids.length === 1 ? '' : 's'}?`, { title: 'Remove flag words', danger: true, confirmText: 'Remove' }))) return;
     bulkForm.ids = ids;
     bulkForm.delete(route('docs.flag-words.bulk-destroy'), {
         preserveScroll: true,
@@ -546,7 +547,7 @@ const saveEdit = (fw) => {
                             :class="[
                                 'px-3 py-1.5 text-sm rounded-md border transition-colors duration-150',
                                 link.active
-                                    ? 'bg-uh-teal text-white border-uh-teal'
+                                    ? 'bg-uh-green text-white border-uh-green'
                                     : (link.url ? 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700 cursor-pointer' : 'text-gray-400 border-gray-200 dark:border-gray-700 cursor-not-allowed')
                             ]"
                         />

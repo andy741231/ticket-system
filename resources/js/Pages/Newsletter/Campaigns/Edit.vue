@@ -1,4 +1,12 @@
 <script setup>
+import { useUnsavedChangesGuard } from '@/composables/useUnsavedChangesGuard';
+import { confirmIfWarnings } from '@/Utils/newsletterContentWarnings';
+import { promptDialog, alertDialog, toast } from '@/Utils/dialog';
+import CampaignActionBar from '@/Components/Newsletter/CampaignActionBar.vue';
+import { recipientsLabel } from '@/Utils/newsletterContentWarnings';
+import FormErrorSummary from '@/Components/FormErrorSummary.vue';
+import CampaignSettingsCard from '@/Components/Newsletter/CampaignSettingsCard.vue';
+import { scheduleSummary } from '@/Utils/campaignSchedule';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import EmailBuilder from '@/Components/Newsletter/EmailBuilder.vue';
 import TrackingToggle from '@/Components/Newsletter/TrackingToggle.vue';
@@ -10,8 +18,8 @@ import InputLabel from '@/Components/InputLabel.vue';
 import PrimaryButton from '@/Components/PrimaryButton.vue';
 import SecondaryButton from '@/Components/SecondaryButton.vue';
 import TextInput from '@/Components/TextInput.vue';
-import { Head, useForm, Link, router } from '@inertiajs/vue3';
-import { ref, computed, onMounted, watch } from 'vue';
+import { Head, useForm, Link, router, usePage } from '@inertiajs/vue3';
+import { ref, computed, onMounted, watch, nextTick } from 'vue';
 import axios from 'axios';
 import { 
   Dialog, 
@@ -23,13 +31,9 @@ import {
 import { 
   CalendarIcon, 
   UserGroupIcon, 
-  ClockIcon, 
-  PaperAirplaneIcon, 
-  DocumentTextIcon,
-  EyeIcon
+  ClockIcon
 } from '@heroicons/vue/24/outline';
 import { 
-  XMarkIcon, 
   CheckCircleIcon, 
   ExclamationTriangleIcon 
 } from '@heroicons/vue/24/solid';
@@ -42,7 +46,6 @@ const props = defineProps({
   defaultFromEmail: String,
 });
 
-const showPreview = ref(false);
 
 // Deliveries (scheduled sends) state
 const deliveries = ref({
@@ -126,7 +129,8 @@ const form = useForm({
     }
     const d = new Date(input);
     if (!isNaN(d.getTime())) {
-      out.scheduled_date = new Date(d).toISOString().split('T')[0];
+      // Local date to match the local time below (toISOString() would give the UTC date)
+      out.scheduled_date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       const hh = String(d.getHours()).padStart(2, '0');
       const mm = String(d.getMinutes()).padStart(2, '0');
       out.scheduled_time = `${hh}:${mm}`;
@@ -145,6 +149,119 @@ const recipientCount = ref(0);
 const isLoadingRecipients = ref(false);
 const clientErrors = ref({});
 const isValidating = ref(false);
+
+// Reference to the email content section (exposes the builder's getHtml())
+const emailBuilderRef = ref(null);
+
+// Warn before leaving with unsaved changes
+const unsavedGuard = useUnsavedChangesGuard(form);
+
+// ---- Error summary (shown and focused after a failed submit)
+const ERROR_LABELS = {
+  name: 'Campaign name', subject: 'Email subject', from_name: 'From name', from_email: 'From email',
+  reply_to: 'Reply-to email', preview_text: 'Preview text', target_groups: 'Recipients',
+  scheduled_date: 'Send date', scheduled_time: 'Send time', recurring_days: 'Recurring days',
+  content: 'Email content', html_content: 'Email content',
+};
+// Errors without a field of the same id
+const ERROR_TARGETS = { content: '.email-canvas', html_content: '.email-canvas', recurring_days: '#recurring_days' };
+const errorSummaryRef = ref(null);
+// Client and server errors, shown together in the summary
+const summaryErrors = computed(() => {
+  const out = {};
+  for (const [k, v] of Object.entries(form.errors || {})) if (v) out[k] = v;
+  for (const [k, v] of Object.entries(clientErrors.value || {})) if (v && !out[k]) out[k] = v;
+  return out;
+});
+// Shown only after a failed submit (fields are also checked as you type), and
+// hidden again once every problem is fixed
+const errorSummaryShown = ref(false);
+watch(summaryErrors, (errs) => { if (!Object.keys(errs).length) errorSummaryShown.value = false; });
+// Form order, so "first problem" means the first one on the page
+const FIELD_ORDER = ['name', 'subject', 'from_name', 'from_email', 'preview_text', 'reply_to', 'target_groups',
+  'send_type', 'scheduled_date', 'scheduled_time', 'recurring_frequency', 'recurring_days', 'content', 'html_content'];
+
+// After a failed submit: list every problem at the top, expand the settings,
+// open the tab holding the first problem and put the cursor in that field.
+async function showErrorSummary() {
+  errorSummaryShown.value = true;
+  const fields = Object.keys(summaryErrors.value);
+  const first = FIELD_ORDER.find((f) => fields.includes(f)) || fields[0];
+  if (!first) return;
+  await revealErrorField(first);
+  await nextTick(); // summary rendered by v-if, tab panel visible
+  errorSummaryRef.value?.goTo(first);
+}
+
+// ---- Campaign settings card (Details | Audience | Schedule tabs)
+const settingsCardRef = ref(null);
+const FIELD_TAB = {
+  name: 'details', subject: 'details', from_name: 'details', from_email: 'details', preview_text: 'details', reply_to: 'details',
+  target_groups: 'audience', send_to_all: 'audience',
+  send_type: 'schedule', scheduled_date: 'schedule', scheduled_time: 'schedule', scheduled_at: 'schedule',
+};
+const tabForField = (field) => FIELD_TAB[field] || (String(field).startsWith('recurring') ? 'schedule' : null);
+const tabErrorCounts = computed(() => {
+  const counts = { details: 0, audience: 0, schedule: 0 };
+  for (const field of Object.keys(summaryErrors.value)) {
+    const tab = tabForField(field);
+    if (tab) counts[tab]++;
+  }
+  return counts;
+});
+const settingsSummary = computed(() => [
+  form.name || 'Untitled campaign',
+  form.from_name ? `From ${form.from_name}` : '',
+  recipientCount.value ? recipientsLabel(recipientCount.value) : 'No recipients yet',
+  scheduleSummary(form.send_type, form.scheduled_date, form.scheduled_time, form.recurring_config),
+]);
+const settingsStatus = computed(() => ({
+  audience: recipientCount.value ? String(recipientCount.value) : '',
+  schedule: form.send_type === 'scheduled' ? 'Later' : form.send_type === 'recurring' ? 'Recurring' : 'Now',
+}));
+// Error summary links: open the field's tab first
+async function revealErrorField(field) {
+  const tab = tabForField(field);
+  if (tab) await settingsCardRef.value?.reveal(tab);
+}
+
+
+// html_content is only filled by the builder's html-content event, which fires
+// after an edit. If the starting content (or a template) was never edited, it
+// still holds the placeholder, and that is what would be emailed. Take the
+// builder's current HTML instead.
+const PLACEHOLDER_HTML = '<p>Draft content</p>';
+const syncBuilderHtml = () => {
+  const current = (form.html_content || '').trim();
+  if (current && current !== PLACEHOLDER_HTML) return;
+  const html = emailBuilderRef.value?.getHtml?.();
+  if (html) form.html_content = html;
+};
+
+// Server errors for recurring_config.* plus the client-side weekday check,
+// in the shape SendOptions expects
+const recurringErrors = computed(() => ({
+  frequency: form.errors['recurring_config.frequency'],
+  // The client-side "pick a day" error disappears as soon as a day is picked
+  days_of_week: form.errors['recurring_config.days_of_week']
+    || ((form.recurring_config?.days_of_week ?? []).length ? null : clientErrors.value.recurring_days),
+  day_of_month: form.errors['recurring_config.day_of_month'],
+  end_date: form.errors['recurring_config.end_date'],
+  occurrences: form.errors['recurring_config.occurrences'],
+}));
+
+// Weekly schedules need at least one weekday; returns false (and shows the error) when missing
+const checkRecurringDays = () => {
+  const rc = form.recurring_config;
+  if (form.send_type === 'recurring' && rc?.frequency === 'weekly' && !(rc.days_of_week ?? []).length) {
+    clientErrors.value.recurring_days = 'Pick at least one day of the week';
+    showErrorSummary(); // opens the Schedule tab and moves to the weekday buttons
+    return false;
+  }
+  delete clientErrors.value.recurring_days;
+  return true;
+};
+
 
 function handleTemplateSelection(template) {
   if (!template) return;
@@ -214,14 +331,14 @@ const isDraftSaving = ref(false);
 // Initialize recurring config if needed
 const initRecurringConfig = () => {
   if (form.send_type === 'recurring' && !form.recurring_config) {
+    // Same shape as the server's recurring_config (see Create.vue)
     form.recurring_config = {
       frequency: 'weekly',
       days_of_week: [],
       day_of_month: 1,
-      time: '09:00',
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      start_date: new Date().toISOString().split('T')[0],
-      end_date: null
+      has_end_date: false,
+      end_date: '',
+      occurrences: null
     };
   }
 };
@@ -593,27 +710,37 @@ onMounted(() => {
   });
 });
 
-const submit = (status = null) => {
+const submit = async (status = null) => {
+  syncBuilderHtml();
   // Identify if this is an explicit "Save Draft" action
   const isExplicitDraftSave = status === 'draft';
 
   // Clear any existing form errors
   form.clearErrors();
   
+  // Drop a previous submit's weekday error so validateAllFields() doesn't treat
+  // it as still failing; checkRecurringDays() below re-checks it.
+  delete clientErrors.value.recurring_days;
+
   // Validate all fields first
   if (!validateAllFields()) {
-    // Scroll to first error
-    const firstErrorField = Object.keys(clientErrors.value)[0];
-    const errorElement = document.querySelector(`[name="${firstErrorField}"], #${firstErrorField}`);
-    if (errorElement) {
-      errorElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      errorElement.focus();
-    }
+    // Summary of every problem, focused, with links to the fields
+    showErrorSummary();
+    return;
+  }
+
+  if (!checkRecurringDays()) {
+    return;
+  }
+
+  // Scheduling or starting a recurring campaign: warn about builder leftovers
+  if (!isExplicitDraftSave && ['scheduled', 'recurring'].includes(form.send_type)
+      && !(await confirmIfWarnings(form.html_content, form.send_type === 'recurring' ? 'Start this recurring campaign anyway?' : 'Schedule anyway?'))) {
     return;
   }
   
-  // Combine date and time for scheduled sends
-  if (form.send_type === 'scheduled' && form.scheduled_date && form.scheduled_time) {
+  // Combine date and time for scheduled sends (for recurring: the first send)
+  if (['scheduled', 'recurring'].includes(form.send_type) && form.scheduled_date && form.scheduled_time) {
     const [y, m, d] = String(form.scheduled_date).split('-').map(Number);
     const [hh, mm] = String(form.scheduled_time).split(':').map(Number);
     const scheduledDateTime = new Date(y, (m || 1) - 1, d || 1, hh || 0, mm || 0, 0, 0);
@@ -678,8 +805,8 @@ const submit = (status = null) => {
   if (payload.send_type !== 'recurring') {
     delete payload.recurring_config;
   }
-  // Only include scheduled_at when scheduled
-  if (payload.send_type !== 'scheduled') {
+  // Only include scheduled_at when scheduled, or for recurring when a first send is set
+  if (payload.send_type !== 'scheduled' && !(payload.send_type === 'recurring' && payload.scheduled_at)) {
     delete payload.scheduled_at;
   }
   
@@ -688,16 +815,11 @@ const submit = (status = null) => {
     onSuccess: () => {
       // Clear client errors on success
       clientErrors.value = {};
+      unsavedGuard.markSaved();
     },
     onError: (errors) => {
-      // Scroll to first server error
-      setTimeout(() => {
-        const firstErrorField = Object.keys(errors)[0];
-        const errorElement = document.querySelector(`[name="${firstErrorField}"], #${firstErrorField}`);
-        if (errorElement) {
-          errorElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }
-      }, 100);
+      // Server-side errors: same summary, focused
+      showErrorSummary();
     },
     onFinish: () => {
       // reset transform for other requests
@@ -706,12 +828,14 @@ const submit = (status = null) => {
   });
 };
 
-const saveDraft = () => {
+// Resolves true when the draft was saved
+const saveDraft = () => new Promise((resolve) => {
+  syncBuilderHtml();
   // Save draft with minimal validation - just ensure we have basic required fields
   form.clearErrors();
   
-  // Combine date and time for scheduled sends
-  if (form.send_type === 'scheduled' && form.scheduled_date && form.scheduled_time) {
+  // Combine date and time for scheduled sends (for recurring: the first send)
+  if (['scheduled', 'recurring'].includes(form.send_type) && form.scheduled_date && form.scheduled_time) {
     const [y, m, d] = String(form.scheduled_date).split('-').map(Number);
     const [hh, mm] = String(form.scheduled_time).split(':').map(Number);
     const scheduledDateTime = new Date(y, (m || 1) - 1, d || 1, hh || 0, mm || 0, 0, 0);
@@ -727,7 +851,8 @@ const saveDraft = () => {
     form.html_content = stripTrackingFromHtml(form.html_content);
   }
 
-  const payload = { ...form.data(), status: 'draft' };
+  // save_as_draft: the server keeps you on this page (otherwise it redirects to the campaign's summary)
+  const payload = { ...form.data(), status: 'draft', save_as_draft: true };
   
   // Ensure content is an object
   if (typeof payload.content === 'string') {
@@ -742,8 +867,8 @@ const saveDraft = () => {
     delete payload.recurring_config;
   }
   
-  // Only include scheduled_at when scheduled
-  if (payload.send_type !== 'scheduled') {
+  // Only include scheduled_at when scheduled, or for recurring when a first send is set
+  if (payload.send_type !== 'scheduled' && !(payload.send_type === 'recurring' && payload.scheduled_at)) {
     delete payload.scheduled_at;
   }
   
@@ -755,30 +880,72 @@ const saveDraft = () => {
     only: [], // Don't reload any props
     onSuccess: () => {
       clientErrors.value = {};
+      unsavedGuard.markSaved();
       isDraftSaving.value = false;
+      resolve(true);
     },
     onError: (errors) => {
       isDraftSaving.value = false;
+      // Same as a failed Send: list the problems, expand the settings, open the
+      // tab and put the cursor in the first field the server rejected
+      showErrorSummary();
+      resolve(false);
     },
     onFinish: () => {
       form.transform((data) => data);
       isDraftSaving.value = false;
     }
   });
+});
+
+// "Send test…": save the current version, then email it to the addresses given
+// (default: you). Tests never go to the campaign's recipients.
+const page = usePage();
+const isSendingTest = ref(false);
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const sendTest = async () => {
+  const me = page.props.auth?.user?.email || '';
+  const raw = await promptDialog('Email a test of this campaign to (separate several addresses with commas):', {
+    title: 'Send test email',
+    defaultValue: me,
+    placeholder: 'name@uh.edu',
+    required: true,
+    confirmText: 'Send test',
+  });
+  if (raw === null) return;
+  const emails = [...new Set(String(raw).split(/[\s,;]+/).map((e) => e.trim().toLowerCase()).filter(Boolean))];
+  const invalid = emails.filter((e) => !EMAIL_RE.test(e));
+  if (!emails.length || invalid.length || emails.length > 10) {
+    await alertDialog(
+      invalid.length ? `Not a valid email address: ${invalid.join(', ')}` : emails.length > 10 ? 'Send a test to 10 addresses or fewer.' : 'Enter at least one address.',
+      { variant: 'warning', title: 'Check the addresses' }
+    );
+    return;
+  }
+  syncBuilderHtml();
+  if (!(await confirmIfWarnings(form.html_content, 'Send the test anyway?', 'Send test'))) return;
+  // The test is built from the saved campaign, so save what's on screen first
+  if (!(await saveDraft())) {
+    // saveDraft already moved to the field to fix; a toast doesn't take focus away
+    toast('Test not sent: fix the highlighted fields first.', { variant: 'error' });
+    return;
+  }
+  isSendingTest.value = true;
+  router.post(route('newsletter.campaigns.send-draft', props.campaign.id), { emails }, {
+    preserveState: true,
+    preserveScroll: true,
+    onFinish: () => { isSendingTest.value = false; },
+  });
 };
 
-const sendDraftCampaign = () => {
-  if (confirm(`Send this draft campaign to ${recipientCount.value} recipients for testing? The campaign will remain as a draft.`)) {
-    router.post(route('newsletter.campaigns.send-draft', props.campaign.id), {}, {
-      preserveState: true,
-      preserveScroll: true,
-      onSuccess: () => {
-        // Success handled by flash message
-      },
-      onError: (errors) => {
-      }
-    });
-  }
+const STATUS_BADGES = {
+  draft: 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-200',
+  scheduled: 'bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200',
+  active: 'bg-green-100 text-green-800 dark:bg-green-900/50 dark:text-green-200',
+  sending: 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200',
+  paused: 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200',
+  sent: 'bg-green-100 text-green-800 dark:bg-green-900/50 dark:text-green-200',
+  cancelled: 'bg-red-100 text-red-800 dark:bg-red-900/50 dark:text-red-200',
 };
 
 function safeParseJson(str) {
@@ -795,124 +962,143 @@ function safeParseJson(str) {
   <Head :title="`Edit Campaign: ${form.name}`" />
   <AuthenticatedLayout>
     <template #header>
-      <div class="flex justify-between items-center">
-        <h2 class="font-semibold text-xl text-gray-800 dark:text-gray-200 leading-tight">
-          Edit Campaign: {{ form.name }}
-        </h2>
-        <button
-          @click="showPreview = !showPreview"
-          type="button"
-          class="inline-flex items-center px-3 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-md hover:bg-gray-50 dark:hover:bg-gray-700"
-        >
-          <EyeIcon class="w-4 h-4 mr-2" />
-          {{ showPreview ? 'Hide Preview' : 'Preview' }}
-        </button>
+      <div class="max-w-7xl mx-auto sm:px-6 lg:px-8">
+        <Link :href="route('newsletter.campaigns.index')" class="inline-flex items-center gap-1 text-sm text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white">
+          <span aria-hidden="true">←</span> Campaigns
+        </Link>
+        <div class="mt-1 flex flex-wrap items-center gap-3">
+          <h1 class="font-semibold text-xl text-gray-800 dark:text-gray-200 leading-tight">
+            {{ form.name || 'Untitled campaign' }}
+          </h1>
+          <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold capitalize"
+            :class="STATUS_BADGES[campaign.status] || STATUS_BADGES.draft">{{ campaign.status }}</span>
+        </div>
       </div>
     </template>
 
-    <div class="py-12">
+    <div class="pt-4 pb-6">
       <div class="max-w-7xl mx-auto sm:px-6 lg:px-8">
-        <!-- Preview Section -->
-        <div v-if="showPreview" class="bg-white dark:bg-gray-800 overflow-hidden shadow-sm sm:rounded-lg mb-6">
-          <div class="p-6 border-b border-gray-200 dark:border-gray-700 flex justify-between items-center">
-            <h3 class="text-lg font-medium text-gray-900 dark:text-gray-100">
-              Email Preview
-            </h3>
-            <button @click="showPreview = false" class="text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200">
-              <XMarkIcon class="w-5 h-5" />
-            </button>
-          </div>
-          <div class="p-6">
-            <div class="max-w-2xl mx-auto border border-gray-200 dark:border-gray-600 rounded-lg overflow-hidden">
-              <div class="bg-gray-50 dark:bg-gray-900 p-4 border-b border-gray-200 dark:border-gray-600">
-                <div class="text-sm font-medium text-gray-900 dark:text-gray-100">
-                  Subject: {{ form.subject }}
-                </div>
-                <div v-if="form.preview_text" class="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                  {{ form.preview_text }}
-                </div>
-              </div>
-              <div class="bg-white dark:bg-gray-800 p-6">
-                <div v-html="form.html_content" class="prose dark:prose-invert max-w-none"></div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <form @submit.prevent="submit()">
-          <!-- Campaign Details Section -->
-          <div class="bg-white dark:bg-gray-800 shadow-sm sm:rounded-lg mb-6">
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-gray-700">
-              <h3 class="text-lg font-medium text-gray-900 dark:text-gray-100">Campaign Details</h3>
-            </div>
-            <div class="p-6">
-              <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div>
-                  <InputLabel for="name" value="Campaign Name" />
-                  <TextInput 
-                    id="name" 
-                    v-model="form.name" 
-                    type="text" 
-                    name="name"
-                    class="mt-1 block w-full" 
-                    :class="{ 'border-red-300 focus:border-red-500 focus:ring-red-500': form.errors.name || clientErrors.name }"
-                    required 
-                    placeholder="Enter campaign name"
-                  />
-                  <InputError class="mt-2" :message="form.errors.name || clientErrors.name" />
-                </div>
-                <div>
-                  <InputLabel for="subject" value="Email Subject" />
-                  <TextInput 
-                    id="subject" 
-                    v-model="form.subject" 
-                    type="text" 
-                    name="subject"
-                    class="mt-1 block w-full" 
-                    :class="{ 'border-red-300 focus:border-red-500 focus:ring-red-500': form.errors.subject || clientErrors.subject }"
-                    required 
-                    placeholder="Enter email subject"
-                  />
-                  <InputError class="mt-2" :message="form.errors.subject || clientErrors.subject" />
-                </div>
-              </div>
-              <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mt-6">
-                <div>
-                  <InputLabel for="from_name" value="From Name" />
-                  <TextInput 
-                    id="from_name" 
-                    v-model="form.from_name" 
-                    type="text" 
-                    name="from_name"
-                    class="mt-1 block w-full" 
-                    :class="{ 'border-red-300 focus:border-red-500 focus:ring-red-500': form.errors.from_name || clientErrors.from_name }"
-                    required 
-                    placeholder="Enter from name"
-                  />
-                  <InputError class="mt-2" :message="form.errors.from_name || clientErrors.from_name" />
-                </div>
-                <div>
-                  <InputLabel for="from_email" value="From Email" />
-                  <TextInput 
-                    id="from_email" 
-                    v-model="form.from_email" 
-                    type="email" 
-                    name="from_email"
-                    class="mt-1 block w-full" 
-                    :class="{ 'border-red-300 focus:border-red-500 focus:ring-red-500': form.errors.from_email || clientErrors.from_email }"
-                    required 
-                    placeholder="Enter from email"
-                  />
-                  <InputError class="mt-2" :message="form.errors.from_email || clientErrors.from_email" />
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Settings Row -->
-          <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
-            <!-- Recipients Section (shared) -->
-            <RecipientsSelector
+        <!-- novalidate: the page validates every field itself and shows all errors at once -->
+        <form novalidate @submit.prevent="submit()">
+          <FormErrorSummary v-if="errorSummaryShown" ref="errorSummaryRef" :errors="summaryErrors" :labels="ERROR_LABELS" :targets="ERROR_TARGETS" :reveal-field="revealErrorField" />
+          <!-- Settings: tabs (Details | Audience | Schedule) in one collapsible card -->
+          <CampaignSettingsCard
+            ref="settingsCardRef"
+            :summary="settingsSummary"
+            :status="settingsStatus"
+            :error-counts="tabErrorCounts"
+          >
+            <template #details>
+                  <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <div>
+                      <InputLabel for="name" value="Campaign Name" />
+                      <TextInput 
+                        id="name"
+                        :aria-invalid="(form.errors.name || clientErrors.name) ? 'true' : undefined"
+                        aria-describedby="name-error"
+                        v-model="form.name" 
+                        type="text" 
+                        name="name"
+                        class="mt-1 block w-full" 
+                        :class="{ 'border-red-300 focus:border-red-500 focus:ring-red-500': form.errors.name || clientErrors.name }"
+                        required 
+                        placeholder="Enter campaign name"
+                      />
+                      <InputError :id="'name-error'" class="mt-2" :message="form.errors.name || clientErrors.name" />
+                    </div>
+                    <div>
+                      <InputLabel for="subject" value="Email Subject" />
+                      <TextInput 
+                        id="subject"
+                        :aria-invalid="(form.errors.subject || clientErrors.subject) ? 'true' : undefined"
+                        aria-describedby="subject-error"
+                        v-model="form.subject" 
+                        type="text" 
+                        name="subject"
+                        class="mt-1 block w-full" 
+                        :class="{ 'border-red-300 focus:border-red-500 focus:ring-red-500': form.errors.subject || clientErrors.subject }"
+                        required 
+                        placeholder="Enter email subject"
+                      />
+                      <InputError :id="'subject-error'" class="mt-2" :message="form.errors.subject || clientErrors.subject" />
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mt-6">
+                    <div>
+                      <InputLabel for="from_name" value="From Name" />
+                      <TextInput 
+                        id="from_name"
+                        :aria-invalid="(form.errors.from_name || clientErrors.from_name) ? 'true' : undefined"
+                        aria-describedby="from_name-error"
+                        v-model="form.from_name" 
+                        type="text" 
+                        name="from_name"
+                        class="mt-1 block w-full" 
+                        :class="{ 'border-red-300 focus:border-red-500 focus:ring-red-500': form.errors.from_name || clientErrors.from_name }"
+                        required 
+                        placeholder="Enter from name"
+                      />
+                      <InputError :id="'from_name-error'" class="mt-2" :message="form.errors.from_name || clientErrors.from_name" />
+                    </div>
+                    <div>
+                      <InputLabel for="from_email" value="From Email" />
+                      <TextInput 
+                        id="from_email"
+                        :aria-invalid="(form.errors.from_email || clientErrors.from_email) ? 'true' : undefined"
+                        aria-describedby="from_email-error"
+                        v-model="form.from_email" 
+                        type="email" 
+                        name="from_email"
+                        class="mt-1 block w-full" 
+                        :class="{ 'border-red-300 focus:border-red-500 focus:ring-red-500': form.errors.from_email || clientErrors.from_email }"
+                        required 
+                        placeholder="Enter from email"
+                      />
+                      <InputError :id="'from_email-error'" class="mt-2" :message="form.errors.from_email || clientErrors.from_email" />
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mt-6">
+                    <div>
+                      <InputLabel for="preview_text" value="Preview Text" />
+                      <TextInput
+                        id="preview_text"
+                        :aria-invalid="(form.errors.preview_text || clientErrors.preview_text) ? 'true' : undefined"
+                        v-model="form.preview_text"
+                        type="text"
+                        name="preview_text"
+                        maxlength="150"
+                        class="mt-1 block w-full"
+                        :class="{ 'border-red-300 focus:border-red-500 focus:ring-red-500': form.errors.preview_text || clientErrors.preview_text }"
+                        placeholder="A short line shown after the subject"
+                        aria-describedby="preview_text_help preview_text-error"
+                      />
+                      <div id="preview_text_help" class="mt-1 flex justify-between gap-3 text-xs text-gray-500 dark:text-gray-400">
+                        <span>Optional. Most inboxes show it next to the subject.</span>
+                        <span class="tabular-nums">{{ (form.preview_text || '').length }}/150</span>
+                      </div>
+                      <InputError :id="'preview_text-error'" class="mt-2" :message="form.errors.preview_text || clientErrors.preview_text" />
+                    </div>
+                    <div>
+                      <InputLabel for="reply_to" value="Reply-To Email" />
+                      <TextInput
+                        id="reply_to"
+                        :aria-invalid="(form.errors.reply_to || clientErrors.reply_to) ? 'true' : undefined"
+                        v-model="form.reply_to"
+                        type="email"
+                        name="reply_to"
+                        class="mt-1 block w-full"
+                        :class="{ 'border-red-300 focus:border-red-500 focus:ring-red-500': form.errors.reply_to || clientErrors.reply_to }"
+                        placeholder="Where replies should go"
+                        aria-describedby="reply_to_help reply_to-error"
+                      />
+                      <p id="reply_to_help" class="mt-1 text-xs text-gray-500 dark:text-gray-400">Optional. Replies go here instead of the From email (useful when that's a no-reply address).</p>
+                      <InputError :id="'reply_to-error'" class="mt-2" :message="form.errors.reply_to || clientErrors.reply_to" />
+                    </div>
+                  </div>
+            </template>
+            <template #audience>
+              <RecipientsSelector
+                embedded
               :groups="groups"
               :send-to-all="form.send_to_all"
               :selected-group-ids="form.target_groups"
@@ -923,23 +1109,30 @@ function safeParseJson(str) {
               @update:sendToAll="(v)=>form.send_to_all=v"
               @update:selectedGroupIds="(v)=>form.target_groups=v"
             />
-
-            <!-- Send Options Section (shared) -->
-            <SendOptions
+            </template>
+            <template #schedule>
+              <SendOptions
+                embedded
               v-model="form.send_type"
               :scheduled-date="form.scheduled_date"
               :scheduled-time="form.scheduled_time"
+              v-model:recurring-config="form.recurring_config"
               :errors="{
                 scheduled_date: form.errors.scheduled_date || clientErrors.scheduled_date,
-                scheduled_time: form.errors.scheduled_time || clientErrors.scheduled_time
+                scheduled_time: form.errors.scheduled_time || clientErrors.scheduled_time,
+                recurring: recurringErrors
               }"
               @update:scheduledDate="(v)=>form.scheduled_date=v"
               @update:scheduledTime="(v)=>form.scheduled_time=v"
-            />
-          </div>
+            >
+              <TrackingToggle v-model="form.enable_tracking" input-id="enable-tracking" />
+            </SendOptions>
+            </template>
+          </CampaignSettingsCard>
 
           <!-- Email Content Section - Full Width -->
           <EmailContentSection
+            ref="emailBuilderRef"
             :model-value="form.content"
             :templates="templates"
             :initial-html="form.html_content"
@@ -953,185 +1146,113 @@ function safeParseJson(str) {
             <InputError class="mt-2" :message="form.errors.html_content" />
           </div>
 
-          <!-- Action Buttons -->
-          <div class="bg-gradient-to-br from-white to-gray-50 dark:from-gray-800 dark:to-gray-900 shadow-lg sm:rounded-xl border border-gray-200 dark:border-gray-700">
-            <div class="px-6 py-5">
-              <!-- Action Buttons Container -->
-              <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
-                <!-- Left side: Send Draft (if available) -->
-                <div>
-                  <!-- Send Draft button - only visible for draft campaigns -->
-                  <button
-                    v-if="campaign.status === 'draft'"
-                    @click.prevent="sendDraftCampaign"
-                    :disabled="form.processing"
-                    type="button"
-                    class="group relative inline-flex items-center justify-center px-6 py-2.5 rounded-lg font-medium text-sm
-                           bg-gradient-to-r from-uh-mustard to-uh-gold
-                           text-white dark:text-gray-900
-                           border-2 border-uh-ocher dark:border-uh-gold
-                           hover:from-uh-ocher hover:to-uh-mustard
-                           hover:shadow-lg hover:shadow-uh-gold/30
-                           active:scale-95
-                           disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:shadow-none disabled:active:scale-100
-                           transition-all duration-200 ease-in-out
-                           focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-uh-gold dark:focus:ring-uh-mustard"
-                  >
-                    <PaperAirplaneIcon 
-                      class="h-5 w-5 mr-2 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" 
-                    />
-                    <span class="font-semibold">Send Draft</span>
-                    <span class="absolute inset-0 rounded-lg bg-white/20 opacity-0 group-hover:opacity-100 transition-opacity duration-200"></span>
-                  </button>
-                </div>
 
-                <!-- Right side: Action Buttons -->
-                <div class="flex flex-col sm:flex-row gap-3">
-                  <!-- Save Draft -->
+
+            <!-- Deliveries (Queue) Section: scheduled campaigns -->
+          <div v-if="campaign.id && (campaign.status === 'scheduled' || deliveries.data.length > 0)" class="mt-6 bg-white dark:bg-gray-800 overflow-hidden shadow-sm sm:rounded-lg">
+            <div class="p-6 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
+              <h3 class="text-lg font-medium text-gray-900 dark:text-gray-100">Scheduled Deliveries</h3>
+              <div class="flex items-center gap-2">
+                 <!-- Controls could go here -->
+              </div>
+            </div>
+            <div class="p-6 space-y-4">
+              <div class="flex flex-col md:flex-row gap-3 md:items-end">
+                <div class="flex items-center gap-2">
+                  <label class="text-sm text-gray-600 dark:text-gray-300">Status</label>
+                  <select v-model="deliveryFilters.status" class="border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 rounded-md">
+                    <option value="">All</option>
+                    <option value="pending">Pending</option>
+                    <option value="processing">Processing</option>
+                    <option value="sent">Sent</option>
+                    <option value="failed">Failed</option>
+                  </select>
+                </div>
+                <div class="flex-1">
+                  <input v-model="deliveryFilters.search" type="text" placeholder="Search email..." class="w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 rounded-md" />
+                </div>
+                <div class="flex items-center gap-2">
+                  <label class="text-sm text-gray-600 dark:text-gray-300">Per page</label>
+                  <select v-model.number="deliveryFilters.per_page" class="border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 rounded-md">
+                    <option :value="10">10</option>
+                    <option :value="15">15</option>
+                    <option :value="25">25</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="overflow-x-auto border border-gray-200 dark:border-gray-700 rounded-md">
+                <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
+                  <thead class="bg-gray-50 dark:bg-gray-900">
+                    <tr>
+                      <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Email</th>
+                      <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Status</th>
+                      <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Scheduled</th>
+                    </tr>
+                  </thead>
+                  <tbody class="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
+                    <tr v-if="isLoadingDeliveries">
+                      <td colspan="3" class="px-6 py-4 text-center text-gray-500 dark:text-gray-400">Loading...</td>
+                    </tr>
+                    <tr v-else-if="deliveries.data.length === 0">
+                      <td colspan="3" class="px-6 py-4 text-center text-gray-500 dark:text-gray-400">No scheduled deliveries found</td>
+                    </tr>
+                    <tr v-for="row in deliveries.data" :key="row.id" class="hover:bg-gray-50 dark:hover:bg-gray-700">
+                      <td class="px-6 py-3 text-sm text-gray-900 dark:text-gray-100">{{ row.subscriber?.email || '-' }}</td>
+                      <td class="px-6 py-3 text-sm">
+                        <span class="inline-flex px-2 py-1 text-xs font-semibold rounded-full"
+                          :class="{
+                            'bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200': row.status==='pending',
+                            'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200': row.status==='processing',
+                            'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200': row.status==='sent',
+                            'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200': row.status==='failed',
+                          }"
+                        >{{ row.status }}</span>
+                      </td>
+                      <td class="px-6 py-3 text-sm text-gray-500">{{ row.scheduled_at ? new Date(row.scheduled_at).toLocaleString() : '-' }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="flex items-center justify-between text-sm text-gray-600 dark:text-gray-400">
+                <div>
+                  Page {{ deliveries.meta.current_page }} of {{ deliveries.meta.last_page }}
+                </div>
+                <div class="flex gap-2">
                   <button
-                    @click.prevent="saveDraft"
-                    :disabled="isDraftSaving"
-                    type="button"
-                    class="group relative inline-flex items-center justify-center px-5 py-2.5 rounded-lg font-medium text-sm
-                           bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200
-                           border-2 border-gray-300 dark:border-gray-600
-                           hover:border-gray-400 dark:hover:border-gray-500
-                           hover:shadow-md active:scale-95
-                           disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:shadow-none disabled:active:scale-100
-                           transition-all duration-200 ease-in-out
-                           focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-gray-400 dark:focus:ring-gray-500"
-                  >
-                    <DocumentTextIcon 
-                      :class="[
-                        'h-5 w-5 mr-2 transition-transform duration-200',
-                        isDraftSaving ? 'animate-pulse' : 'group-hover:scale-110'
-                      ]" 
-                    />
-                    <span class="font-semibold">
-                      {{ isDraftSaving ? 'Saving...' : 'Save Draft' }}
-                    </span>
-                  </button>
-                  
-                  <!-- Send Campaign button -->
+                    type="button" class="px-3 py-1 border rounded disabled:opacity-50 disabled:cursor-not-allowed"
+                    :disabled="deliveries.meta.current_page <= 1"
+                    @click="deliveryFilters.page = deliveries.meta.current_page - 1"
+                  >Prev</button>
                   <button
-                    type="submit"
-                    :disabled="form.processing || isValidating"
-                    class="group relative inline-flex items-center justify-center px-6 py-2.5 rounded-lg font-medium text-sm
-                           bg-gradient-to-r from-uh-red to-uh-brick
-                           text-white
-                           border-2 border-uh-chocolate dark:border-uh-red
-                           hover:from-uh-brick hover:to-uh-chocolate
-                           hover:shadow-lg hover:shadow-uh-red/30
-                           active:scale-95
-                           disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:shadow-none disabled:active:scale-100
-                           transition-all duration-200 ease-in-out
-                           focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-uh-red dark:focus:ring-uh-brick"
-                  >
-                    <PaperAirplaneIcon 
-                      :class="[
-                        'h-5 w-5 mr-2 transition-transform duration-200',
-                        form.processing || isValidating ? 'animate-pulse' : 'group-hover:translate-x-0.5 group-hover:-translate-y-0.5'
-                      ]" 
-                    />
-                    <span class="font-semibold">
-                      <span v-if="form.processing">Sending...</span>
-                      <span v-else-if="isValidating">Validating...</span>
-                      <span v-else>{{ form.send_type === 'immediate' ? 'Send Campaign' : 'Schedule Campaign' }}</span>
-                    </span>
-                    <span class="absolute inset-0 rounded-lg bg-white/10 opacity-0 group-hover:opacity-100 transition-opacity duration-200"></span>
-                  </button>
+                    type="button" class="px-3 py-1 border rounded disabled:opacity-50 disabled:cursor-not-allowed"
+                    :disabled="deliveries.meta.current_page >= deliveries.meta.last_page"
+                    @click="deliveryFilters.page = deliveries.meta.current_page + 1"
+                  >Next</button>
                 </div>
               </div>
             </div>
           </div>
+          <CampaignActionBar
+            :recipient-count="recipientCount"
+            :loading-recipients="isLoadingRecipients"
+            :send-type="form.send_type"
+            :scheduled-date="form.scheduled_date"
+            :scheduled-time="form.scheduled_time"
+            :recurring-config="form.recurring_config"
+            :dirty="unsavedGuard.dirty.value"
+            :saved-at="unsavedGuard.savedAt.value"
+            :saving="isDraftSaving"
+            :submitting="form.processing && !isDraftSaving"
+            :validating="isValidating"
+            :show-send-test="campaign.status === 'draft'"
+            :sending-test="isSendingTest"
+            @save="saveDraft"
+            @send-test="sendTest"
+          />
         </form>
 
-        <!-- Deliveries (Queue) Section -->
-        <div v-if="campaign.id && (campaign.status === 'scheduled' || deliveries.data.length > 0)" class="mt-6 bg-white dark:bg-gray-800 overflow-hidden shadow-sm sm:rounded-lg">
-          <div class="p-6 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
-            <h3 class="text-lg font-medium text-gray-900 dark:text-gray-100">Scheduled Deliveries</h3>
-            <div class="flex items-center gap-2">
-               <!-- Controls could go here -->
-            </div>
-          </div>
-          <div class="p-6 space-y-4">
-            <div class="flex flex-col md:flex-row gap-3 md:items-end">
-              <div class="flex items-center gap-2">
-                <label class="text-sm text-gray-600 dark:text-gray-300">Status</label>
-                <select v-model="deliveryFilters.status" class="border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 rounded-md">
-                  <option value="">All</option>
-                  <option value="pending">Pending</option>
-                  <option value="processing">Processing</option>
-                  <option value="sent">Sent</option>
-                  <option value="failed">Failed</option>
-                </select>
-              </div>
-              <div class="flex-1">
-                <input v-model="deliveryFilters.search" type="text" placeholder="Search email..." class="w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 rounded-md" />
-              </div>
-              <div class="flex items-center gap-2">
-                <label class="text-sm text-gray-600 dark:text-gray-300">Per page</label>
-                <select v-model.number="deliveryFilters.per_page" class="border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 rounded-md">
-                  <option :value="10">10</option>
-                  <option :value="15">15</option>
-                  <option :value="25">25</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="overflow-x-auto border border-gray-200 dark:border-gray-700 rounded-md">
-              <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
-                <thead class="bg-gray-50 dark:bg-gray-900">
-                  <tr>
-                    <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Email</th>
-                    <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Status</th>
-                    <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Scheduled</th>
-                  </tr>
-                </thead>
-                <tbody class="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-                  <tr v-if="isLoadingDeliveries">
-                    <td colspan="3" class="px-6 py-4 text-center text-gray-500 dark:text-gray-400">Loading...</td>
-                  </tr>
-                  <tr v-else-if="deliveries.data.length === 0">
-                    <td colspan="3" class="px-6 py-4 text-center text-gray-500 dark:text-gray-400">No scheduled deliveries found</td>
-                  </tr>
-                  <tr v-for="row in deliveries.data" :key="row.id" class="hover:bg-gray-50 dark:hover:bg-gray-700">
-                    <td class="px-6 py-3 text-sm text-gray-900 dark:text-gray-100">{{ row.subscriber?.email || '-' }}</td>
-                    <td class="px-6 py-3 text-sm">
-                      <span class="inline-flex px-2 py-1 text-xs font-semibold rounded-full"
-                        :class="{
-                          'bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200': row.status==='pending',
-                          'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200': row.status==='processing',
-                          'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200': row.status==='sent',
-                          'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200': row.status==='failed',
-                        }"
-                      >{{ row.status }}</span>
-                    </td>
-                    <td class="px-6 py-3 text-sm text-gray-500">{{ row.scheduled_at ? new Date(row.scheduled_at).toLocaleString() : '-' }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            <div class="flex items-center justify-between text-sm text-gray-600 dark:text-gray-400">
-              <div>
-                Page {{ deliveries.meta.current_page }} of {{ deliveries.meta.last_page }}
-              </div>
-              <div class="flex gap-2">
-                <button
-                  class="px-3 py-1 border rounded disabled:opacity-50 disabled:cursor-not-allowed"
-                  :disabled="deliveries.meta.current_page <= 1"
-                  @click="deliveryFilters.page = deliveries.meta.current_page - 1"
-                >Prev</button>
-                <button
-                  class="px-3 py-1 border rounded disabled:opacity-50 disabled:cursor-not-allowed"
-                  :disabled="deliveries.meta.current_page >= deliveries.meta.last_page"
-                  @click="deliveryFilters.page = deliveries.meta.current_page + 1"
-                >Next</button>
-              </div>
-            </div>
-          </div>
-        </div>
       </div>
     </div>
   </AuthenticatedLayout>

@@ -1,4 +1,6 @@
 <script setup>
+import { confirmDialog } from '@/Utils/dialog';
+import { confirmSend, recipientsLabel } from '@/Utils/newsletterContentWarnings';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { ref, computed } from 'vue';
@@ -72,9 +74,13 @@ const statusColors = {
   scheduled: 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200',
   sending: 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200',
   sent: 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200',
+  active: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900 dark:text-indigo-200',
   paused: 'bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200',
   cancelled: 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200',
 };
+
+// Recurring campaigns stay 'active' between occurrences
+const isActiveRecurring = (campaign) => campaign.send_type === 'recurring' && campaign.status === 'active';
 
 function search() {
   searchForm.get(route('newsletter.campaigns.index'), {
@@ -98,26 +104,26 @@ function setView(view) {
   search();
 }
 
-function sendCampaign(campaign) {
-  if (confirm(`Are you sure you want to send "${campaign.name}" to ${campaign.total_recipients} recipients?`)) {
+async function sendCampaign(campaign) {
+  if (await confirmSend(`Are you sure you want to send "${campaign.name}" to ${recipientsLabel(campaign.total_recipients)}?`, campaign.html_content)) {
     router.post(route('newsletter.campaigns.send', campaign.id));
   }
 }
 
-function pauseCampaign(campaign) {
-  if (confirm(`Are you sure you want to pause "${campaign.name}"?`)) {
+async function pauseCampaign(campaign) {
+  if (await confirmDialog(`Pause "${campaign.name}"? You can resume it later.`, { title: 'Pause campaign', confirmText: 'Pause' })) {
     router.post(route('newsletter.campaigns.pause', campaign.id));
   }
 }
 
-function resumeCampaign(campaign) {
-  if (confirm(`Are you sure you want to resume sending "${campaign.name}"?`)) {
+async function resumeCampaign(campaign) {
+  if (await confirmDialog(`Resume sending "${campaign.name}"?`, { title: 'Resume sending', confirmText: 'Resume' })) {
     router.post(route('newsletter.campaigns.resume', campaign.id));
   }
 }
 
-function cancelCampaign(campaign) {
-  if (confirm(`Are you sure you want to cancel "${campaign.name}"? This action cannot be undone.`)) {
+async function cancelCampaign(campaign) {
+  if (await confirmDialog(`Cancel "${campaign.name}"? This cannot be undone.`, { danger: true, title: 'Cancel campaign', confirmText: 'Cancel campaign' })) {
     router.post(route('newsletter.campaigns.cancel', campaign.id));
   }
 }
@@ -126,8 +132,8 @@ function duplicateCampaign(campaign) {
   router.post(route('newsletter.campaigns.duplicate', campaign.id));
 }
 
-function deleteCampaign(campaign) {
-  if (confirm(`Are you sure you want to delete "${campaign.name}"? This action cannot be undone.`)) {
+async function deleteCampaign(campaign) {
+  if (await confirmDialog(`Delete "${campaign.name}"? This cannot be undone.`, { danger: true, title: 'Delete campaign', confirmText: 'Delete' })) {
     router.delete(route('newsletter.campaigns.destroy', campaign.id));
   }
 }
@@ -191,14 +197,14 @@ function clearSelection() {
   lastSelectedIndex.value = null;
 }
 
-function sendToTimeCapsule() {
+async function sendToTimeCapsule() {
   if (!isSentView.value || selectedCampaigns.value.length === 0) return;
   const campaignCount = selectedCampaigns.value.length;
   const message = campaignCount === 1 
     ? 'Are you sure you want to send this campaign to the Time Capsule?' 
     : `Are you sure you want to send ${campaignCount} campaigns to the Time Capsule?`;
     
-  if (confirm(message)) {
+  if (await confirmDialog(message, { title: 'Send to Time Capsule', confirmText: 'Send to Time Capsule' })) {
     router.post(route('newsletter.campaigns.timecapsule.store'), {
       campaign_ids: selectedCampaigns.value
     }, {
@@ -209,13 +215,13 @@ function sendToTimeCapsule() {
   }
 }
 
-function deleteSelected() {
+async function deleteSelected() {
   if (!isInProgressView.value || selectedDeletableIds.value.length === 0) return;
   const count = selectedDeletableIds.value.length;
   const message = count === 1
     ? 'Are you sure you want to delete the selected campaign? This action cannot be undone.'
     : `Are you sure you want to delete ${count} selected campaigns? This action cannot be undone.`;
-  if (!confirm(message)) return;
+  if (!(await confirmDialog(message, { danger: true, title: 'Delete campaigns', confirmText: 'Delete' }))) return;
 
   // Fire deletes sequentially to avoid overwhelming server; ignore failures per item
   const ids = [...selectedDeletableIds.value];
@@ -437,7 +443,10 @@ function deleteSelected() {
                     </div>
                   </td>
                   <td class="px-6 py-4 text-sm text-gray-500 dark:text-gray-400">
-                    <div v-if="campaign.sent_at">
+                    <div v-if="campaign.send_type === 'recurring' && campaign.recurring_config?.next_scheduled_at && ['active', 'paused'].includes(campaign.status)">
+                      Next: {{ formatDate(campaign.recurring_config.next_scheduled_at) }}
+                    </div>
+                    <div v-else-if="campaign.sent_at">
                       Sent: {{ formatDate(campaign.sent_at) }}
                     </div>
                     <div v-else-if="campaign.scheduled_at">
@@ -458,9 +467,9 @@ function deleteSelected() {
                         <EyeIcon class="w-4 h-4" />
                       </Link>
 
-                      <!-- Edit (only for draft/scheduled) -->
+                      <!-- Edit (draft/scheduled, or active recurring between occurrences) -->
                       <Link
-                        v-if="['draft', 'scheduled'].includes(campaign.status)"
+                        v-if="['draft', 'scheduled'].includes(campaign.status) || isActiveRecurring(campaign)"
                         :href="route('newsletter.campaigns.edit', campaign.id)"
                         class="text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-300"
                         title="Edit Campaign"
@@ -478,9 +487,9 @@ function deleteSelected() {
                         <PlayIcon class="w-4 h-4" />
                       </button>
 
-                      <!-- Pause (only for sending) -->
+                      <!-- Pause (sending, or active recurring) -->
                       <button
-                        v-if="campaign.status === 'sending'"
+                        v-if="campaign.status === 'sending' || isActiveRecurring(campaign)"
                         @click="pauseCampaign(campaign)"
                         class="text-yellow-600 hover:text-yellow-900 dark:text-yellow-400 dark:hover:text-yellow-300"
                         title="Pause Campaign"
@@ -498,9 +507,9 @@ function deleteSelected() {
                         <PlayIcon class="w-4 h-4" />
                       </button>
 
-                      <!-- Cancel (for scheduled/sending/paused) -->
+                      <!-- Cancel (for scheduled/sending/active/paused) -->
                       <button
-                        v-if="['scheduled', 'sending', 'paused'].includes(campaign.status)"
+                        v-if="['scheduled', 'sending', 'active', 'paused'].includes(campaign.status)"
                         @click="cancelCampaign(campaign)"
                         class="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300"
                         title="Cancel Campaign"

@@ -12,6 +12,7 @@ import FileIcon from '@/Components/FileIcon.vue';
 import { useHasAny } from '@/Extensions/useAuthz';
 import CommentList from '@/Components/Comments/CommentList.vue';
 import AnnotationInterface from '@/Components/Annotation/AnnotationInterface.vue';
+import { confirmDialog, alertDialog } from '@/Utils/dialog';
 
 const props = defineProps({
     ticket: {
@@ -261,8 +262,8 @@ const handleCommentPosted = (data) => {
     });
 };
 
-const handleCommentDeleted = (comment) => {
-    if (!confirm('Delete this comment? This action cannot be undone.')) return;
+const handleCommentDeleted = async (comment) => {
+    if (!(await confirmDialog('Delete this comment? This action cannot be undone.', { title: 'Delete comment', danger: true, confirmText: 'Delete' }))) return;
     
     router.delete(route('tickets.comments.destroy', { ticket: props.ticket.id, comment: comment.id }), {
         preserveScroll: true,
@@ -468,12 +469,12 @@ const getAnnotationCount = (imageId) => {
 // Handle proof upload
 const submitProof = async () => {
     if (proofUploadType.value === 'url' && !proofUrl.value.trim()) {
-        alert('Please enter a valid URL');
+        await alertDialog('Please enter a valid URL', { variant: 'warning', title: 'URL required' });
         return;
     }
     
     if (proofUploadType.value === 'file' && !proofFile.value) {
-        alert('Please select a file');
+        await alertDialog('Please select a file', { variant: 'warning', title: 'File required' });
         return;
     }
     
@@ -516,11 +517,11 @@ const submitProof = async () => {
             await loadProofImages();
         } else {
             const error = await response.json();
-            alert('Failed to upload proof: ' + (error.message || 'Unknown error'));
+            await alertDialog('Failed to upload proof: ' + (error.message || 'Unknown error'), { variant: 'error', title: 'Upload failed' });
         }
     } catch (error) {
         console.error('Error uploading proof:', error);
-        alert('Failed to upload proof. Please try again.');
+        await alertDialog('Failed to upload proof. Please try again.', { variant: 'error', title: 'Upload failed' });
     }
 };
 
@@ -613,7 +614,7 @@ const closeProofModal = () => {
                                         type="button"
                                         @click="applyStatus"
                                         :disabled="!selectedStatus"
-                                        class="px-6 py-2.5 font-semibold rounded-lg text-white bg-uh-teal hover:bg-uh-green disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200 shadow-md hover:shadow-lg disabled:shadow-none inline-flex items-center justify-center gap-2"
+                                        class="px-6 py-2.5 font-semibold rounded-lg text-white bg-uh-green hover:bg-uh-forest disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200 shadow-md hover:shadow-lg disabled:shadow-none inline-flex items-center justify-center gap-2"
                                         title="Apply selected status"
                                         aria-label="Apply status"
                                     >
@@ -708,7 +709,7 @@ const closeProofModal = () => {
                                             <button
                                                 type="button"
                                                 @click="confirmStatusChange"
-                                                class="px-4 py-2 text-sm font-medium text-white bg-uh-teal border border-transparent rounded-md shadow-sm hover:bg-uh-green focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-uh-teal transition ease-in-out duration-150"
+                                                class="px-4 py-2 text-sm font-medium text-white bg-uh-green border border-transparent rounded-md shadow-sm hover:bg-uh-forest focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-uh-teal transition ease-in-out duration-150"
                                             >
                                                 Confirm
                                             </button>

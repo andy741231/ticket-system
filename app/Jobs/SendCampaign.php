@@ -51,6 +51,27 @@ class SendCampaign implements ShouldQueue
             $recipients->push($subscriber);
         }
 
+        // One-time campaigns send at most once per subscriber. The unique index now
+        // includes scheduled_at (so recurring occurrences can repeat), so handle
+        // subscribers already queued for this campaign here instead of relying on
+        // insertOrIgnore.
+        $recipients = $recipients->unique('id');
+        $existing = \DB::table('newsletter_scheduled_sends')
+            ->where('campaign_id', $this->campaign->id)
+            ->whereIn('subscriber_id', $recipients->pluck('id'))
+            ->get(['id', 'subscriber_id', 'status']);
+
+        // "Send now" on a scheduled campaign: its sends already exist for a later
+        // time. Pull the pending ones forward instead of treating them as done.
+        $pendingIds = $existing->where('status', 'pending')->pluck('id');
+        $rescheduledCount = $pendingIds->isEmpty() ? 0 : \DB::table('newsletter_scheduled_sends')
+            ->whereIn('id', $pendingIds)
+            // scheduled_at is stored in UTC (see ScheduledSend::setScheduledAtAttribute)
+            ->update(['scheduled_at' => now()->utc()->toDateTimeString(), 'updated_at' => now()]);
+
+        $alreadyQueued = $existing->pluck('subscriber_id')->flip();
+        $recipients = $recipients->reject(fn ($recipient) => $alreadyQueued->has($recipient->id));
+
         // Create scheduled sends for each recipient
         $scheduledSends = [];
         foreach ($recipients as $recipient) {
@@ -58,7 +79,7 @@ class SendCampaign implements ShouldQueue
                 'campaign_id' => $this->campaign->id,
                 'subscriber_id' => $recipient->id,
                 'status' => 'pending',
-                'scheduled_at' => now(),
+                'scheduled_at' => now()->utc()->toDateTimeString(), // stored in UTC
                 'created_at' => now(),
                 'updated_at' => now(),
             ];
@@ -95,12 +116,20 @@ class SendCampaign implements ShouldQueue
             }
         }
         
-        if ($createdCount === 0) {
-            // No sends were created, mark as failed
+        $queuedCount = $createdCount + $rescheduledCount;
+
+        if ($queuedCount === 0) {
+            // No sends were created or pulled forward: revert to draft and surface the error where
+            // Campaign::getLastErrorAttribute() reads it (metadata['last_error']).
+            $metadata = $this->campaign->metadata ?? [];
+            $metadata['last_error'] = [
+                'message' => 'Failed to create any scheduled sends. Check logs for details.',
+                'time' => now()->toDateTimeString(),
+            ];
             $this->campaign->update([
                 'status' => 'draft',
                 'total_recipients' => 0,
-                'last_error' => 'Failed to create any scheduled sends. Check logs for details.'
+                'metadata' => $metadata,
             ]);
             
             \Log::error('Failed to create any scheduled sends for campaign', [
@@ -114,7 +143,9 @@ class SendCampaign implements ShouldQueue
 
         \Log::info('Updated campaign with recipient count', [
             'campaign_id' => $this->campaign->id,
-            'total_recipients' => $createdCount
+            'created' => $createdCount,
+            'rescheduled' => $rescheduledCount,
+            'total_recipients' => $queuedCount
         ]);
 
         // Check if this is a test send (draft campaign being tested)
@@ -123,10 +154,12 @@ class SendCampaign implements ShouldQueue
 
         // Update campaign status and recipient count
         // For test sends, status is already 'sending' from sendDraft method
+        // Clear any error left by a previous attempt
+        unset($metadata['last_error']);
         $this->campaign->update([
             'status' => 'sending',
-            'total_recipients' => $createdCount,
-            'last_error' => null
+            'total_recipients' => $queuedCount,
+            'metadata' => $metadata ?: null,
         ]);
         
         \Log::info('Campaign status updated', [
@@ -142,7 +175,7 @@ class SendCampaign implements ShouldQueue
 
         \Log::info('Dispatched ProcessScheduledSends job', [
             'campaign_id' => $this->campaign->id,
-            'scheduled_sends_count' => $createdCount
+            'scheduled_sends_count' => $queuedCount
         ]);
     }
 

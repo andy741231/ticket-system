@@ -52,9 +52,11 @@ const isReadOnly = computed(() => !canManageRbacOverrides.value);
 
   <AuthenticatedLayout>
     <template #header>
-      <div class="flex items-center justify-between">
-        <h2 class="text-xl font-semibold leading-tight text-gray-800 dark:text-gray-200">Create Permission Override</h2>
-        <Link :href="route('admin.rbac.overrides.index')" class="text-sm text-uh-teal hover:underline">Back to Overrides</Link>
+      <div class="mx-auto max-w-3xl sm:px-6 lg:px-8">
+        <div class="flex items-center justify-between">
+          <h2 class="text-xl font-semibold leading-tight text-gray-800 dark:text-gray-200">Create Permission Override</h2>
+          <Link :href="route('admin.rbac.overrides.index')" class="text-sm text-uh-teal hover:underline">Back to Overrides</Link>
+        </div>
       </div>
     </template>
 
@@ -115,7 +117,7 @@ const isReadOnly = computed(() => !canManageRbacOverrides.value);
           </div>
 
           <div class="flex items-center gap-2">
-            <button type="submit" :disabled="form.processing || isReadOnly || !form.user_id || !form.permission_id || !form.effect" class="inline-flex items-center rounded-md bg-uh-teal px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-uh-teal/90 disabled:opacity-60">Create Override</button>
+            <button type="submit" :disabled="form.processing || isReadOnly || !form.user_id || !form.permission_id || !form.effect" class="inline-flex items-center rounded-md bg-uh-green px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-uh-forest disabled:opacity-60">Create Override</button>
             <Link :href="route('admin.rbac.overrides.index')" class="text-sm text-gray-700 hover:underline dark:text-gray-300">Cancel</Link>
           </div>
         </form>

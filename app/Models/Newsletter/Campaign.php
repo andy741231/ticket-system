@@ -421,10 +421,10 @@ class Campaign extends Model
         }
         
         if (in_array($this->status, ['sending', 'scheduled'])) {
+            // sent_at doubles as the completion time (there is no completed_at column)
             $this->update([
                 'status' => 'sent',
                 'sent_at' => $this->sent_at ?? now(),
-                'completed_at' => now()
             ]);
         }
     }
@@ -435,20 +435,32 @@ class Campaign extends Model
      *
      * @param string|null $reason Optional reason for reverting to draft
      */
-    public function markAsDraft(string $reason = null): void
+    public function markAsDraft(?string $reason = null): void
     {
         if (in_array($this->status, ['sending', 'scheduled'])) {
             $updates = ['status' => 'draft'];
             if ($reason) {
-                $updates['error_message'] = $reason;
+                // Shown in the campaign's "Error Details" box via getLastErrorAttribute()
+                $metadata = $this->metadata ?? [];
+                $metadata['last_error'] = [
+                    'message' => $reason,
+                    'time' => now()->toDateTimeString(),
+                ];
+                $updates['metadata'] = $metadata;
             }
             $this->update($updates);
         }
     }
 
+    /**
+     * Record a send error for the campaign's "Error Details" box.
+     *
+     * Status is left alone: one subscriber's failed job doesn't fail the whole
+     * campaign (other sends may still be in flight), and the campaign page already
+     * shows "failed" when a finished campaign has failures and no successful sends.
+     */
     public function recordError(\Throwable $e): void
     {
-        // Store the error in the metadata JSON column if it exists
         $metadata = $this->metadata ?? [];
         $metadata['last_error'] = [
             'message' => $e->getMessage(),
@@ -458,10 +470,7 @@ class Campaign extends Model
             'time' => now()->toDateTimeString(),
         ];
         
-        $this->update([
-            'metadata' => $metadata,
-            'status' => 'failed',
-        ]);
+        $this->update(['metadata' => $metadata]);
     }
 
     public function getLastErrorAttribute(): ?string

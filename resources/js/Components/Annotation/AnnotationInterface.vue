@@ -405,6 +405,7 @@ import { ref, computed, onMounted, watch } from 'vue'
 import { router, usePage } from '@inertiajs/vue3'
 import AnnotationCanvas from './AnnotationCanvas.vue'
 import MentionAutocomplete from '@/Components/MentionAutocomplete.vue'
+import { confirmDialog, alertDialog, promptDialog } from '@/Utils/dialog'
 
 const props = defineProps({
   ticketId: {
@@ -685,11 +686,11 @@ const captureFromUrl = async () => {
       pollImageStatus(data.data.id)
     } else {
       const error = await response.json()
-      alert('Failed to capture screenshot: ' + (error.message || 'Unknown error'))
+      await alertDialog('Failed to capture screenshot: ' + (error.message || 'Unknown error'), { variant: 'error', title: "Couldn't capture screenshot" })
     }
   } catch (error) {
     console.error('Failed to capture from URL:', error)
-    alert('Failed to capture screenshot')
+    await alertDialog('Failed to capture screenshot', { variant: 'error', title: "Couldn't capture screenshot" })
   } finally {
     isProcessing.value = false
   }
@@ -724,11 +725,11 @@ const uploadFile = async (event) => {
       pollImageStatus(data.data.id)
     } else {
       const error = await response.json()
-      alert('Failed to upload file: ' + (error.message || 'Unknown error'))
+      await alertDialog('Failed to upload file: ' + (error.message || 'Unknown error'), { variant: 'error', title: "Couldn't upload file" })
     }
   } catch (error) {
     console.error('Failed to upload file:', error)
-    alert('Failed to upload file')
+    await alertDialog('Failed to upload file', { variant: 'error', title: "Couldn't upload file" })
   }
   
   // Reset file input
@@ -939,11 +940,11 @@ const createAnnotation = async (imageId, annotationData) => {
       }
     } else {
       const error = await response.json()
-      alert('Failed to create annotation: ' + (error.message || 'Unknown error'))
+      await alertDialog('Failed to create annotation: ' + (error.message || 'Unknown error'), { variant: 'error', title: "Couldn't create annotation" })
     }
   } catch (error) {
     console.error('Failed to create annotation:', error)
-    alert('Failed to create annotation')
+    await alertDialog('Failed to create annotation', { variant: 'error', title: "Couldn't create annotation" })
   }
 }
 
@@ -982,11 +983,11 @@ const updateAnnotation = async (annotation) => {
       }
     } else {
       const error = await response.json().catch(() => ({}))
-      alert('Failed to update annotation: ' + (error.message || 'Unknown error'))
+      await alertDialog('Failed to update annotation: ' + (error.message || 'Unknown error'), { variant: 'error', title: "Couldn't update annotation" })
     }
   } catch (e) {
     console.error('Failed to update annotation:', e)
-    alert('Failed to update annotation')
+    await alertDialog('Failed to update annotation', { variant: 'error', title: "Couldn't update annotation" })
   }
 }
 
@@ -1016,12 +1017,12 @@ const deleteAnnotation = async (annotation) => {
     }
   } catch (error) {
     console.error('Error deleting annotation:', error)
-    alert('Failed to delete annotation. Please try again.')
+    await alertDialog('Failed to delete annotation. Please try again.', { variant: 'error', title: "Couldn't delete annotation" })
   }
 }
 
 const deleteImage = async (image) => {
-  if (!confirm(`Are you sure you want to delete "${image.original_name || image.name || 'this image'}" and all its annotations? This action cannot be undone.`)) {
+  if (!(await confirmDialog(`Are you sure you want to delete "${image.original_name || image.name || 'this image'}" and all its annotations? This action cannot be undone.`, { title: 'Delete image?', danger: true, confirmText: 'Delete' }))) {
     return
   }
   
@@ -1067,7 +1068,7 @@ const deleteImage = async (image) => {
     }
   } catch (error) {
     console.error('Error deleting image:', error)
-    alert('Failed to delete image. Please try again.')
+    await alertDialog('Failed to delete image. Please try again.', { variant: 'error', title: "Couldn't delete image" })
   }
 }
 
@@ -1101,7 +1102,7 @@ const togglePublicAccess = async (image) => {
     }
   } catch (error) {
     console.error('Error toggling public access:', error)
-    alert('Failed to update public access. Please try again.')
+    await alertDialog('Failed to update public access. Please try again.', { variant: 'error', title: "Couldn't update public access" })
   }
 }
 
@@ -1115,7 +1116,7 @@ const copyShareLink = async (image) => {
     }, 2000)
   } catch (error) {
     console.error('Error copying share link:', error)
-    alert('Failed to copy share link')
+    await alertDialog('Failed to copy share link', { variant: 'error', title: "Couldn't copy share link" })
   }
 }
 
@@ -1128,7 +1129,8 @@ const approveAnnotation = async (annotation) => {
 }
 
 const rejectAnnotation = async (annotation) => {
-  const notes = prompt('Rejection reason (optional):')
+  const notes = await promptDialog('Rejection reason (optional):', { title: 'Reject annotation', confirmText: 'Reject' })
+  if (notes === null) return // Cancel keeps the annotation as it is
   await updateAnnotationStatus(annotation, 'rejected', notes)
 }
 
@@ -1153,11 +1155,11 @@ const updateAnnotationStatus = async (annotation, status, reviewNotes = '') => {
       }
     } else {
       const error = await response.json()
-      alert('Failed to update annotation status: ' + (error.message || 'Unknown error'))
+      await alertDialog('Failed to update annotation status: ' + (error.message || 'Unknown error'), { variant: 'error', title: "Couldn't update annotation status" })
     }
   } catch (error) {
     console.error('Failed to update annotation status:', error)
-    alert('Failed to update annotation status')
+    await alertDialog('Failed to update annotation status', { variant: 'error', title: "Couldn't update annotation status" })
   }
 }
 
@@ -1174,7 +1176,7 @@ const addComment = async (annotationId) => {
     newComments.value[annotationId] = ''
   } catch (err) {
     console.error('Failed to add comment:', err)
-    alert('Failed to add comment')
+    await alertDialog('Failed to add comment', { variant: 'error', title: "Couldn't add comment" })
   }
 }
 
@@ -1228,7 +1230,7 @@ const onCanvasCommentAdded = async (imageId, commentData) => {
     }
   } catch (err) {
     console.error('[onCanvasCommentAdded] Failed to add canvas comment:', err)
-    alert('Failed to add comment: ' + err.message)
+    await alertDialog('Failed to add comment: ' + err.message, { variant: 'error', title: "Couldn't add comment" })
   }
 }
 

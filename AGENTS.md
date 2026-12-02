@@ -92,3 +92,4 @@ php artisan campaigns:process-scheduled-sends   # manually run scheduled campaig
 - Feature docs are in `docs/` (RBAC, annotations, newsletter system, Puppeteer setup).
 - Frontend routes/pages use Inertia; route model binding and Ziggy (`@routes`) are in use.
 - Do not commit `.env` or real credentials — `example.env` contains placeholders only.
+- Never use `window.alert` / `confirm` / `prompt`. Use `confirmDialog`, `alertDialog`, `promptDialog` (they return Promises) and `toast` from `@/Utils/dialog`. The folder is `Utils` with a capital U; Linux servers are case-sensitive.

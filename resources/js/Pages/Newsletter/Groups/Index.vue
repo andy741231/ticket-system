@@ -1,4 +1,5 @@
 <script setup>
+import { confirmDialog } from '@/Utils/dialog';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { ref } from 'vue';
@@ -42,8 +43,8 @@ function createGroup() {
   });
 }
 
-function deleteGroup(group) {
-  if (confirm(`Are you sure you want to delete the group "${group.name}"? This will remove the group but not delete the subscribers.`)) {
+async function deleteGroup(group) {
+  if (await confirmDialog(`Delete the group "${group.name}"? This removes the group but not its subscribers.`, { danger: true, title: 'Delete group', confirmText: 'Delete' })) {
     router.delete(route('newsletter.groups.destroy', group.id));
   }
 }

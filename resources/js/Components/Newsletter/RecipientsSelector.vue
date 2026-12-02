@@ -1,5 +1,9 @@
 <script setup>
+import { ref, computed } from 'vue';
+
 const props = defineProps({
+  // Inside a tab of CampaignSettingsCard: no card frame or heading (the tab label names it)
+  embedded: { type: Boolean, default: false },
   groups: { type: Array, default: () => [] },
   sendToAll: { type: Boolean, default: false },
   selectedGroupIds: { type: Array, default: () => [] },
@@ -25,18 +29,30 @@ function onToggleGroup(id, ev) {
   }
   emit('update:selectedGroupIds', current);
 }
+
+// Search appears once the list is long enough to need it
+const SEARCH_THRESHOLD = 5;
+const search = ref('');
+const filteredGroups = computed(() => {
+  const q = search.value.trim().toLowerCase();
+  if (!q) return props.groups;
+  return props.groups.filter((g) => String(g.name || '').toLowerCase().includes(q));
+});
+const selectedCount = computed(() => (props.selectedGroupIds || []).length);
+
+const plural = (n, one, many) => `${(n || 0).toLocaleString()} ${n === 1 ? one : many}`;
 </script>
 
 <template>
-  <div class="bg-white dark:bg-gray-800 shadow-sm sm:rounded-lg">
-    <div class="px-6 py-4 border-b border-gray-200 dark:border-gray-700">
+  <div :class="embedded ? '' : 'bg-white dark:bg-gray-800 shadow-sm sm:rounded-lg'">
+    <div v-if="!embedded" class="px-6 py-4 border-b border-gray-200 dark:border-gray-700">
       <h3 class="text-lg font-medium text-gray-900 dark:text-gray-100 flex items-center">
-        <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5 mr-2 text-uh-red" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M17 20h5v-2a3 3 0 00-3-3h-2M7 20H2v-2a3 3 0 013-3h2m10-4h.01M7 10h.01M12 10h.01M7 6h.01M12 6h.01M17 6h.01M17 10h.01M12 14h.01M7 14h.01"/></svg>
+        <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5 mr-2 text-uh-red" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19.128a9.38 9.38 0 0 0 2.625.372 9.337 9.337 0 0 0 4.121-.952 4.125 4.125 0 0 0-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 0 1 8.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0 1 11.964-3.07M12 6.375a3.375 3.375 0 1 1-6.75 0 3.375 3.375 0 0 1 6.75 0Zm8.25 2.25a2.625 2.625 0 1 1-5.25 0 2.625 2.625 0 0 1 5.25 0Z"/></svg>
         Recipients
       </h3>
     </div>
 
-    <div class="p-6 space-y-4">
+    <div :class="embedded ? 'space-y-4' : 'p-6 space-y-4'">
       <div class="flex items-center">
         <input 
           :id="'send-to-all'" 
@@ -52,20 +68,29 @@ function onToggleGroup(id, ev) {
       
       <div v-if="!sendToAll">
         <div class="flex justify-between items-center mb-1">
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300">Select Groups</label>
-          <span v-if="error" class="text-sm text-red-600 dark:text-red-400">{{ error }}</span>
+          <span id="target_groups_label" class="block text-sm font-medium text-gray-700 dark:text-gray-300">Select Groups</span>
+          <span v-if="selectedCount" class="text-xs text-gray-500 dark:text-gray-400">{{ selectedCount }} selected</span>
         </div>
+        <input
+          v-if="groups.length > SEARCH_THRESHOLD"
+          v-model="search"
+          type="search"
+          aria-label="Search groups"
+          placeholder="Search groups…"
+          class="mb-2 block w-full rounded-lg border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-sm text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 focus:border-uh-red focus:ring-uh-red"
+        />
         <div 
           id="target_groups"
           role="group"
-          class="space-y-2 max-h-48 overflow-y-auto border rounded-lg p-3"
+          aria-labelledby="target_groups_label"
+          class="space-y-2 max-h-72 overflow-y-auto border rounded-lg p-3"
           :class="{
             'border-red-500': error,
             'border-gray-200 dark:border-gray-600': !error
           }"
         >
           <label 
-            v-for="group in groups" 
+            v-for="group in filteredGroups" 
             :key="group.id" 
             class="flex items-center p-2 rounded-md hover:bg-gray-50 dark:hover:bg-gray-700 cursor-pointer transition-colors"
           >
@@ -87,24 +112,25 @@ function onToggleGroup(id, ev) {
               </div>
               <div class="text-xs text-gray-500 dark:text-gray-400">
                 <template v-if="String(group.id) === 'protected_dir_team'">
-                  {{ group.active_subscriber_count || 0 }} members
+                  {{ plural(group.active_subscriber_count, 'member', 'members') }}
                 </template>
                 <template v-else>
-                  {{ group.active_subscriber_count || 0 }} subscribers
+                  {{ plural(group.active_subscriber_count, 'subscriber', 'subscribers') }}
                 </template>
               </div>
             </div>
           </label>
+          <p v-if="!filteredGroups.length" class="p-2 text-sm text-gray-500 dark:text-gray-400">No groups match “{{ search }}”.</p>
         </div>
       </div>
 
-      <div v-if="showEstimate" class="bg-uh-cream dark:bg-uh-forest/20 border border-uh-gold/30 rounded-lg p-4">
+      <div v-if="showEstimate" class="bg-gray-50 dark:bg-gray-900/40 border border-gray-200 dark:border-gray-700 rounded-lg p-4">
         <div class="flex items-center">
           <div class="flex-shrink-0">
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 text-uh-gold" viewBox="0 0 20 20" fill="currentColor"><path d="M13 7H7v6h6V7z"/><path fill-rule="evenodd" d="M5 3a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2V5a2 2 0 00-2-2H5zm8 4a2 2 0 012 2v4a2 2 0 01-2 2H7a2 2 0 01-2-2V9a2 2 0 012-2h6z" clip-rule="evenodd"/></svg>
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 text-uh-red dark:text-red-400" viewBox="0 0 20 20" fill="currentColor"><path d="M13 7H7v6h6V7z"/><path fill-rule="evenodd" d="M5 3a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2V5a2 2 0 00-2-2H5zm8 4a2 2 0 012 2v4a2 2 0 01-2 2H7a2 2 0 01-2-2V9a2 2 0 012-2h6z" clip-rule="evenodd"/></svg>
           </div>
           <div class="ml-3">
-            <p class="text-sm font-medium text-uh-chocolate dark:text-uh-cream">
+            <p class="text-sm font-medium text-gray-800 dark:text-gray-100">
               Estimated recipients:
               <span v-if="loadingEstimated" class="animate-pulse">Calculating...</span>
               <span v-else class="font-bold">{{ (estimatedCount ?? 0).toLocaleString() }}</span>

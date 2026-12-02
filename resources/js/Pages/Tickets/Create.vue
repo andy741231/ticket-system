@@ -2,6 +2,7 @@
 import { Head, useForm, router } from '@inertiajs/vue3';
 import { ref, onMounted, onUnmounted } from 'vue';
 import axios from 'axios';
+import { confirmDialog, alertDialog } from '@/Utils/dialog';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import InputError from '@/Components/InputError.vue';
 import InputLabel from '@/Components/InputLabel.vue';
@@ -112,7 +113,7 @@ const handleProofUploaded = async () => {
 };
 
 const deleteTempProofImage = async (imageId) => {
-    if (!confirm('Are you sure you want to delete this proof image?')) {
+    if (!(await confirmDialog('Are you sure you want to delete this proof image?', { title: 'Delete proof', danger: true, confirmText: 'Delete' }))) {
         return;
     }
     try {
@@ -120,7 +121,7 @@ const deleteTempProofImage = async (imageId) => {
         await loadTempProofImages();
     } catch (error) {
         console.error('Failed to delete temp proof image:', error);
-        alert('Failed to delete proof image. Please try again.');
+        await alertDialog('Failed to delete proof image. Please try again.', { variant: 'error', title: 'Delete failed' });
     }
 };
 

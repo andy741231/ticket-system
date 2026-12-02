@@ -16,9 +16,14 @@ class NewsletterMail extends Mailable
 {
     use Queueable, SerializesModels;
 
+    /**
+     * $isTest: a "Send test" email. Its subject is marked [Test]; tracking is off
+     * and the recipient may be an unsaved Subscriber (see CampaignController::sendDraft).
+     */
     public function __construct(
         public Campaign $campaign,
-        public Subscriber $subscriber
+        public Subscriber $subscriber,
+        public bool $isTest = false
     ) {}
 
     public $mailer = 'campus_smtp';
@@ -33,9 +38,12 @@ class NewsletterMail extends Mailable
             ?: optional($this->campaign->template)->from_name
             ?: env('MAIL_NEWSLETTER_FROM_NAME', config('mail.from.name', 'UHPH News'));
 
+        $replyTo = trim((string) $this->campaign->reply_to);
+
         return new Envelope(
             from: new Address($fromAddress, $fromName),
-            subject: $this->campaign->subject,
+            replyTo: $replyTo !== '' && strcasecmp($replyTo, $fromAddress) !== 0 ? [new Address($replyTo)] : [],
+            subject: ($this->isTest ? '[Test] ' : '') . $this->campaign->subject,
         );
     }
 
@@ -45,7 +53,15 @@ class NewsletterMail extends Mailable
             view: 'emails.newsletter',
             with: [
                 'htmlContent' => (new NewsletterHtmlFormatter())->format(
-                    $this->addTrackingAndPersonalization($this->campaign->html_content)
+                    NewsletterHtmlFormatter::insertPreheader(
+                        $this->addTrackingAndPersonalization(
+                            NewsletterHtmlFormatter::fillDateTokens(
+                                NewsletterHtmlFormatter::stripEditorPlaceholders($this->campaign->html_content),
+                                now()
+                            )
+                        ),
+                        $this->campaign->preview_text
+                    )
                 ),
             ],
         );
@@ -90,16 +106,21 @@ class NewsletterMail extends Mailable
             'browser_url' => route('newsletter.public.campaign.view', $this->campaign->id),
         ];
 
-        // FIRST: Replace tokens while they're still in regular {{ }} format
+        // Replace {{ token }} and its entity-escaped form (&#123;&#123; token &#125;&#125;,
+        // in case editors encoded braces). Values are HTML-escaped because some come
+        // from the public subscribe form, and a callback is used so `$1` or `\` in a
+        // value is never treated as a regex backreference.
         foreach ($tokenMap as $token => $value) {
-            $pattern = '/\{\{\s*' . preg_quote($token, '/') . '\s*\}\}/i';
-            $htmlContent = preg_replace($pattern, $value, $htmlContent);
-        }
-
-        // SECOND: Also replace HTML-entity-escaped tokens (in case editors encoded braces)
-        foreach ($tokenMap as $token => $value) {
-            $patternEntity = '/&#123;&#123;\s*' . preg_quote($token, '/') . '\s*&#125;&#125;/i';
-            $htmlContent = preg_replace($patternEntity, $value, $htmlContent);
+            $escaped = htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
+            $quoted = preg_quote($token, '/');
+            $htmlContent = preg_replace_callback(
+                [
+                    '/\{\{\s*' . $quoted . '\s*\}\}/i',
+                    '/&#123;&#123;\s*' . $quoted . '\s*&#125;&#125;/i',
+                ],
+                static fn () => $escaped,
+                $htmlContent
+            );
         }
 
         // THEN: Escape any remaining Blade directives to prevent evaluation during view rendering
@@ -109,7 +130,7 @@ class NewsletterMail extends Mailable
         $htmlContent = $this->autoReplaceFooterLinks($htmlContent, $tokenMap);
 
         // Determine tracking preference (default to enabled when null)
-        $trackingEnabled = $this->campaign->enable_tracking ?? true;
+        $trackingEnabled = !$this->isTest && ($this->campaign->enable_tracking ?? true);
 
         if ($trackingEnabled) {
             // Add tracking pixel for open tracking
@@ -132,8 +153,18 @@ class NewsletterMail extends Mailable
             $htmlContent = preg_replace_callback(
                 '/<a\s+([^>]*href=["\']([^"\']+)["\'][^>]*)>/i',
                 function ($matches) {
-                    $originalUrl = $matches[2];
-                    
+                    $rawHref = $matches[2];
+                    // The href is HTML attribute text (e.g. `&amp;` between query
+                    // params). Decode it so the destination we encode, sign and
+                    // later redirect to is the real URL, not the escaped markup.
+                    $originalUrl = html_entity_decode($rawHref, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+
+                    // Only real web links are tracked: "#", mailto:, tel:, relative
+                    // links and unreplaced {{tokens}} are left alone.
+                    if (!preg_match('#^https?://#i', $originalUrl)) {
+                        return $matches[0];
+                    }
+
                     // Skip if already a tracking URL or unsubscribe link (avoid re-wrapping)
                     if (
                         str_contains($originalUrl, '/newsletter/track-click/') ||
@@ -154,7 +185,19 @@ class NewsletterMail extends Mailable
                         't' => hash('sha256', $this->campaign->id . $this->subscriber->id . $originalUrl . config('app.key'))
                     ]);
 
-                    return '<a ' . str_replace($originalUrl, $trackingUrl, $matches[1]) . '>';
+                    $escapedTrackingUrl = htmlspecialchars($trackingUrl, ENT_QUOTES, 'UTF-8');
+
+                    // Rewrite only the href value. A plain str_replace of the URL also
+                    // hit other attributes: href="#" turned `background: #c8102e` in the
+                    // button's style into a tracking URL.
+                    $attrs = preg_replace_callback(
+                        '/(\bhref\s*=\s*)(["\'])' . preg_quote($rawHref, '/') . '\2/i',
+                        static fn ($m) => $m[1] . $m[2] . $escapedTrackingUrl . $m[2],
+                        $matches[1],
+                        1
+                    );
+
+                    return '<a ' . $attrs . '>';
                 },
                 $htmlContent
             );
@@ -196,68 +239,5 @@ class NewsletterMail extends Mailable
         }
 
         return $htmlContent;
-    }
-
-    /**
-     * Remove newsletter click-tracking wrappers from links and restore original URLs.
-     */
-    private function stripTrackingLinks(string $html): string
-    {
-        return preg_replace_callback(
-            '/href=("|\')([^"\']+)(\1)/i',
-            function ($m) {
-                $quote = $m[1];
-                $url = $m[2] ?? '';
-                if ($url === '' || !preg_match('#/newsletter/(public/)?track-click/#i', $url)) {
-                    return $m[0];
-                }
-                // Try to parse and extract base64: new ?u= query format first,
-                // then legacy /track-click/{campaign}/{subscriber}/{base64}[/{token}]
-                try {
-                    $parsed = parse_url($url);
-                    if (!empty($parsed['query'])) {
-                        $queryParams = [];
-                        parse_str($parsed['query'], $queryParams);
-                        $uParam = $queryParams['u'] ?? null;
-                        if (is_string($uParam)) {
-                            $b64 = strtr($uParam, '-_', '+/');
-                            $pad = strlen($b64) % 4;
-                            if ($pad) { $b64 .= str_repeat('=', 4 - $pad); }
-                            $orig = base64_decode($b64, true);
-                            if ($orig && preg_match('#^https?://#i', $orig)) {
-                                return 'href=' . $quote . $orig . $quote;
-                            }
-                            // u present but not a valid http(s) destination
-                            return 'href=' . $quote . '#' . $quote;
-                        }
-                    }
-                    $path = $parsed['path'] ?? '';
-                    $parts = array_values(array_filter(explode('/', $path)));
-                    $idx = null;
-                    foreach ($parts as $i => $p) {
-                        if (strtolower($p) === 'track-click') { $idx = $i; break; }
-                    }
-                    $b64 = ($idx !== null && isset($parts[$idx + 3])) ? $parts[$idx + 3] : null;
-                    if ($b64) {
-                        // URL decode then base64 decode
-                        $b64 = rawurldecode($b64);
-                        // Normalize potential URL-safe base64
-                        $b64 = strtr($b64, '-_', '+/');
-                        // Fix padding
-                        $pad = strlen($b64) % 4;
-                        if ($pad) { $b64 .= str_repeat('=', 4 - $pad); }
-                        $orig = base64_decode($b64, true);
-                        if ($orig && preg_match('#^https?://#i', $orig)) {
-                            return 'href=' . $quote . $orig . $quote;
-                        }
-                    }
-                } catch (\Throwable $e) {
-                    // fall through
-                }
-                // Could not restore, make it inert
-                return 'href=' . $quote . '#' . $quote;
-            },
-            $html
-        );
     }
 }

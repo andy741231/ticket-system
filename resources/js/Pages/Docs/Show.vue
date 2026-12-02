@@ -4,6 +4,7 @@ import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import PrimaryButton from '@/Components/PrimaryButton.vue';
 import SecondaryButton from '@/Components/SecondaryButton.vue';
 import DangerButton from '@/Components/DangerButton.vue';
+import { confirmDialog } from '@/Utils/dialog';
 import { computed, ref, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
 import {
     ArrowPathIcon,
@@ -28,14 +29,14 @@ const deleteForm = useForm({});
 const rescanForm = useForm({});
 const isRescanning = ref(false);
 
-const destroy = () => {
-    if (confirm('Delete this document? This cannot be undone.')) {
+const destroy = async () => {
+    if (await confirmDialog('Delete this document? This cannot be undone.', { title: 'Delete document', danger: true, confirmText: 'Delete' })) {
         deleteForm.delete(route('docs.destroy', props.document.id));
     }
 };
 
-const rescan = () => {
-    if (confirm('Rescan this document with the current flag word list?')) {
+const rescan = async () => {
+    if (await confirmDialog('Rescan this document with the current flag word list?', { title: 'Rescan document', confirmText: 'Rescan' })) {
         isRescanning.value = true;
         rescanForm.post(route('docs.rescan', props.document.id), {
             onFinish: () => { isRescanning.value = false; },

@@ -3,6 +3,7 @@ import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import PrimaryButton from '@/Components/PrimaryButton.vue';
 import SecondaryButton from '@/Components/SecondaryButton.vue';
+import { confirmDialog } from '@/Utils/dialog';
 import { ref, computed } from 'vue';
 import {
     ArrowUpTrayIcon,
@@ -63,8 +64,8 @@ const flagBadgeClass = (count) => count > 0
 const rescanForm = useForm({});
 const rescanningId = ref(null);
 
-const rescan = (doc) => {
-    if (confirm(`Rescan "${doc.original_name}" with the current flag word list?`)) {
+const rescan = async (doc) => {
+    if (await confirmDialog(`Rescan "${doc.original_name}" with the current flag word list?`, { title: 'Rescan document', confirmText: 'Rescan' })) {
         rescanningId.value = doc.id;
         rescanForm.post(route('docs.rescan', doc.id), {
             onFinish: () => { rescanningId.value = null; },
@@ -267,7 +268,7 @@ const rescan = (doc) => {
                             :class="[
                                 'px-3 py-1.5 text-sm rounded-md border transition-colors duration-150',
                                 link.active
-                                    ? 'bg-uh-teal text-white border-uh-teal'
+                                    ? 'bg-uh-green text-white border-uh-green'
                                     : (link.url ? 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700 cursor-pointer' : 'text-gray-400 border-gray-200 dark:border-gray-700 cursor-not-allowed')
                             ]"
                         />

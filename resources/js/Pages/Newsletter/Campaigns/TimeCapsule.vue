@@ -1,4 +1,5 @@
 <script setup>
+import { confirmDialog } from '@/Utils/dialog';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { ref, computed } from 'vue';
@@ -63,14 +64,14 @@ function clearFilters() {
   search();
 }
 
-function restoreCampaign(campaign) {
-  if (confirm(`Are you sure you want to restore "${campaign.name}" from the Time Capsule?`)) {
+async function restoreCampaign(campaign) {
+  if (await confirmDialog(`Restore "${campaign.name}" from the Time Capsule?`, { title: 'Restore campaign', confirmText: 'Restore' })) {
     router.post(route('newsletter.campaigns.timecapsule.restore', campaign.id));
   }
 }
 
-function deleteCampaign(campaign) {
-  if (confirm(`Are you sure you want to permanently delete "${campaign.name}"? This action cannot be undone.`)) {
+async function deleteCampaign(campaign) {
+  if (await confirmDialog(`Permanently delete "${campaign.name}"? This cannot be undone.`, { danger: true, title: 'Delete permanently', confirmText: 'Delete' })) {
     router.delete(route('newsletter.campaigns.destroy', campaign.id));
   }
 }
@@ -131,13 +132,13 @@ function clearSelection() {
   lastSelectedIndex.value = null;
 }
 
-function restoreSelectedCampaigns() {
+async function restoreSelectedCampaigns() {
   if (selectedCampaigns.value.length === 0) return;
   const campaignCount = selectedCampaigns.value.length;
   const message = campaignCount === 1 
     ? 'Are you sure you want to restore this campaign from the Time Capsule?' 
     : `Are you sure you want to restore ${campaignCount} campaigns from the Time Capsule?`;
-  if (!confirm(message)) return;
+  if (!(await confirmDialog(message, { title: 'Restore campaigns', confirmText: 'Restore' }))) return;
 
   const ids = [...selectedCampaigns.value];
   const next = () => {
@@ -154,13 +155,13 @@ function restoreSelectedCampaigns() {
   next();
 }
 
-function deleteSelected() {
+async function deleteSelected() {
   if (selectedCampaigns.value.length === 0) return;
   const count = selectedCampaigns.value.length;
   const message = count === 1
     ? 'Are you sure you want to permanently delete the selected campaign? This action cannot be undone.'
     : `Are you sure you want to permanently delete ${count} selected campaigns? This action cannot be undone.`;
-  if (!confirm(message)) return;
+  if (!(await confirmDialog(message, { danger: true, title: 'Delete permanently', confirmText: 'Delete' }))) return;
 
   const ids = [...selectedCampaigns.value];
   const next = () => {
@@ -427,17 +428,20 @@ function deleteSelected() {
                 Showing {{ campaigns.from }} to {{ campaigns.to }} of {{ campaigns.total }} results
               </div>
               <div class="flex gap-1">
-                <Link
+                <component
+                  :is="link.url ? Link : 'span'"
                   v-for="link in campaigns.links"
                   :key="link.label"
-                  :href="link.url"
+                  :href="link.url || undefined"
+                  :aria-current="link.active ? 'page' : undefined"
+                  :aria-disabled="link.url ? undefined : 'true'"
                   v-html="link.label"
                   :class="`px-3 py-2 text-sm border rounded-md ${
                     link.active
                       ? 'bg-blue-600 text-white border-blue-600'
                       : link.url
                       ? 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
-                      : 'bg-gray-100 dark:bg-gray-900 text-gray-400 border-gray-300 dark:border-gray-600 cursor-not-allowed'
+                      : 'bg-gray-100 dark:bg-gray-900 text-gray-500 dark:text-gray-400 border-gray-300 dark:border-gray-600 cursor-not-allowed'
                   }`"
                 />
               </div>

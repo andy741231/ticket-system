@@ -159,6 +159,11 @@ class PublicController extends Controller
             abort(404);
         }
 
+        // Emails sent before the mailer decoded hrefs signed the raw attribute
+        // text, so their payload can still contain `&amp;`. The token is checked
+        // against the payload as signed; the redirect uses the real URL.
+        $decodedUrl = html_entity_decode($decodedUrl, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+
         // Analytics is best-effort: a recording failure must not prevent a
         // valid destination redirect.
         try {
@@ -454,6 +459,12 @@ class PublicController extends Controller
             abort(404);
         }
 
-        return view('newsletter.campaign-view', compact('campaign'));
+        // Same clean-up as the sent email; dates show when it was sent
+        $html = \App\Services\NewsletterHtmlFormatter::fillDateTokens(
+            \App\Services\NewsletterHtmlFormatter::stripEditorPlaceholders((string) $campaign->html_content),
+            $campaign->sent_at ?? now()
+        );
+
+        return view('newsletter.campaign-view', compact('campaign', 'html'));
     }
 }

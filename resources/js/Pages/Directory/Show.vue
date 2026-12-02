@@ -55,7 +55,7 @@ const canEditProfile = computed(() => canManageDirectory.value || isOwnProfile.v
                         </div>
                         <div class="md:col-span-2">
                             <h3 class="text-2xl font-bold">{{ team.name }}</h3>
-                            <p class="text-lg text-uh-teal dark:text-uh-teal-light">{{ team.title }}</p>
+                            <p class="text-lg text-uh-green dark:text-uh-teal">{{ team.title }}</p>
                             <p v-if="team.degree" class="text-md text-gray-500 dark:text-gray-400">{{ team.degree }}</p>
                             <div class="flex justify-start space-x-4 mt-2">
                       <a :href="`mailto:${team.email}`" class="text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200">

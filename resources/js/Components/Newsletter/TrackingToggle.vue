@@ -1,8 +1,8 @@
 <script setup>
 const props = defineProps({
   modelValue: { type: Boolean, default: true },
-  label: { type: String, default: 'Enable open and click tracking' },
-  help: { type: String, default: 'When disabled, tracked URLs like /newsletter/public/track-click/... will be removed from links in the email HTML before sending.' },
+  label: { type: String, default: 'Track opens and link clicks' },
+  help: { type: String, default: 'Shows open and click rates on the campaign page. When off, links go straight to their destination.' },
   inputId: { type: String, default: 'enable-tracking' },
 });
 
@@ -25,10 +25,7 @@ function onChange(e) {
       />
       <div class="ml-3">
         <div class="text-sm font-medium text-gray-900 dark:text-gray-100">{{ label }}</div>
-        <p class="text-xs text-gray-500 dark:text-gray-400">
-          <code>/newsletter/public/track-click/...</code>
-          <span class="ml-1">{{ help }}</span>
-        </p>
+        <p class="text-xs text-gray-500 dark:text-gray-400">{{ help }}</p>
       </div>
     </label>
   </div>

@@ -52,12 +52,14 @@ const canManageRbacOverrides = useHasAny(['admin.rbac.overrides.manage']);
 
   <AuthenticatedLayout>
     <template #header>
-      <div class="flex items-center justify-between">
-        <h2 class="text-xl font-semibold leading-tight text-gray-800 dark:text-gray-200">Permission Overrides</h2>
-        <div class="flex gap-2">
-          <Link v-if="canManageRbacOverrides" :href="route('admin.rbac.overrides.create')" class="inline-flex items-center rounded-md bg-uh-teal px-3 py-1.5 text-sm font-medium text-white shadow-sm hover:bg-uh-teal/90">Create Override</Link>
-          <button v-else type="button" disabled class="inline-flex items-center rounded-md bg-gray-300 px-3 py-1.5 text-sm font-medium text-gray-600 cursor-not-allowed" title="Read-only: insufficient permission">Create Override</button>
-          <Link :href="route('admin.rbac.dashboard')" class="text-sm text-uh-teal hover:underline">Back to RBAC</Link>
+      <div class="mx-auto max-w-7xl sm:px-6 lg:px-8">
+        <div class="flex items-center justify-between">
+          <h2 class="text-xl font-semibold leading-tight text-gray-800 dark:text-gray-200">Permission Overrides</h2>
+          <div class="flex gap-2">
+            <Link v-if="canManageRbacOverrides" :href="route('admin.rbac.overrides.create')" class="inline-flex items-center rounded-md bg-uh-green px-3 py-1.5 text-sm font-medium text-white shadow-sm hover:bg-uh-forest">Create Override</Link>
+            <button v-else type="button" disabled class="inline-flex items-center rounded-md bg-gray-300 px-3 py-1.5 text-sm font-medium text-gray-600 cursor-not-allowed" title="Read-only: insufficient permission">Create Override</button>
+            <Link :href="route('admin.rbac.dashboard')" class="text-sm text-uh-teal hover:underline">Back to RBAC</Link>
+          </div>
         </div>
       </div>
     </template>
@@ -123,7 +125,7 @@ const canManageRbacOverrides = useHasAny(['admin.rbac.overrides.manage']);
               <div class="text-sm text-gray-500 dark:text-gray-400">Showing {{ overrides.from }}-{{ overrides.to }} of {{ overrides.total }}</div>
               <div class="flex gap-1">
                 <Link v-for="l in overrides.links" :key="l.url + l.label" :href="l.url || '#'" preserve-scroll class="px-3 py-1 rounded border text-sm"
-                      :class="[l.active ? 'bg-uh-teal text-white border-uh-teal' : 'border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800', !l.url && 'opacity-50 pointer-events-none']"
+                      :class="[l.active ? 'bg-uh-green text-white border-uh-green' : 'border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800', !l.url && 'opacity-50 pointer-events-none']"
                       v-html="l.label" />
               </div>
             </div>

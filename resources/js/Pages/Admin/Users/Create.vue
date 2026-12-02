@@ -10,6 +10,7 @@ import { useEditor, EditorContent } from '@tiptap/vue-3';
 import StarterKit from '@tiptap/starter-kit';
 import Underline from '@tiptap/extension-underline';
 import TiptapLink from '@tiptap/extension-link';
+import { promptDialog } from '@/Utils/dialog';
 import Image from '@tiptap/extension-image';
 import { Table } from '@tiptap/extension-table';
 import { TableCell } from '@tiptap/extension-table-cell';
@@ -79,15 +80,15 @@ const submit = () => {
     });
 };
 
-const setLink = () => {
-    const url = window.prompt('URL');
+const setLink = async () => {
+    const url = await promptDialog('URL', { title: 'Insert link', inputType: 'url' });
     if (url) {
         editor.value.chain().focus().extendMarkRange('link').setLink({ href: url }).run();
     }
 };
 
-const addImage = () => {
-    const url = window.prompt('URL');
+const addImage = async () => {
+    const url = await promptDialog('URL', { title: 'Insert image', inputType: 'url' });
     if (url) {
         editor.value.chain().focus().setImage({ src: url }).run();
     }

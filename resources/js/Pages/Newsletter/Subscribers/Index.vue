@@ -1,4 +1,5 @@
 <script setup>
+import { confirmDialog } from '@/Utils/dialog';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import { Head, Link, router, useForm, usePage } from '@inertiajs/vue3';
 import { ref, computed } from 'vue';
@@ -182,8 +183,8 @@ function exportSubscribers() {
   window.location.href = route('newsletter.subscribers.bulk-export') + '?' + params.toString();
 }
 
-function bulkDelete() {
-  if (confirm('Are you sure you want to delete the selected subscribers?')) {
+async function bulkDelete() {
+  if (await confirmDialog('Delete the selected subscribers? This cannot be undone.', { danger: true, title: 'Delete subscribers', confirmText: 'Delete' })) {
     router.delete(route('newsletter.subscribers.bulk-delete'), {
       data: {
         subscriber_ids: selectedSubscribers.value,
@@ -206,8 +207,8 @@ function bulkUpdateStatus(status) {
   });
 }
 
-function deleteSubscriber(subscriber) {
-  if (confirm(`Are you sure you want to delete ${subscriber.email}?`)) {
+async function deleteSubscriber(subscriber) {
+  if (await confirmDialog(`Delete ${subscriber.email}?`, { danger: true, title: 'Delete subscriber', confirmText: 'Delete' })) {
     router.delete(route('newsletter.subscribers.destroy', subscriber.id));
   }
 }

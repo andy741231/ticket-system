@@ -88,15 +88,17 @@ const confirmDelete = () => {
 
     <AuthenticatedLayout>
         <template #header>
-            <div class="flex items-center justify-between">
-                <h2 class="text-xl font-semibold leading-tight text-gray-800 dark:text-gray-200">
-                    Label Manager
-                </h2>
-                <PrimaryButton @click="openCreateModal">
-                    <FontAwesomeIcon icon="plus" class="mr-2" />
-                    Create Label
-                </PrimaryButton>
-            </div>
+          <div class="mx-auto max-w-7xl sm:px-6 lg:px-8">
+              <div class="flex items-center justify-between">
+                  <h2 class="text-xl font-semibold leading-tight text-gray-800 dark:text-gray-200">
+                      Label Manager
+                  </h2>
+                  <PrimaryButton @click="openCreateModal">
+                      <FontAwesomeIcon icon="plus" class="mr-2" />
+                      Create Label
+                  </PrimaryButton>
+              </div>
+          </div>
         </template>
 
         <div class="py-12">

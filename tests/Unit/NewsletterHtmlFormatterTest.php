@@ -223,4 +223,77 @@ class NewsletterHtmlFormatterTest extends TestCase
         // Formatter still applied.
         $this->assertStringContainsString('float: left', (string) $this->imgStyle($html));
     }
+
+    public function test_strip_editor_placeholders_removes_empty_image_blocks_only(): void
+    {
+        $placeholder = '<div style="display: flow-root; padding: 0 35px; text-align: center;"><div style="width: 100%; height: 200px; border: 2px dashed #cce7ff;">Image Placeholder (Click to upload)</div></div>';
+        $image = '<div style="display: flow-root; padding: 0 35px;"><img src="https://synthetic.test/a.jpg" alt="A" /></div>';
+        $html = '<p>Before</p>' . $placeholder . $image . '<p>After</p>';
+
+        $out = NewsletterHtmlFormatter::stripEditorPlaceholders($html);
+
+        $this->assertStringNotContainsString('Image Placeholder', $out);
+        $this->assertStringContainsString($image, $out);
+        $this->assertSame('<p>Before</p>' . $image . '<p>After</p>', $out);
+    }
+
+    public function test_strip_editor_placeholders_handles_box_without_block_wrapper(): void
+    {
+        $out = NewsletterHtmlFormatter::stripEditorPlaceholders('<td><div style="height: 120px">Image Placeholder (Click to upload)</div></td>');
+        $this->assertSame('<td></td>', $out);
+    }
+
+    public function test_fill_date_tokens_uses_given_date_in_app_timezone(): void
+    {
+        $container = new Container();
+        $container->instance('config', new Repository(['app' => ['timezone' => 'America/Chicago']]));
+        Container::setInstance($container);
+
+        // 03:00 UTC on Jan 1 is still Dec 31 in Chicago
+        $date = new \DateTimeImmutable('2027-01-01 03:00:00', new \DateTimeZone('UTC'));
+        $html = '<p>{{ current_date }}</p><p>&copy; {{current_year}} UHPH</p><p>&#123;&#123; current_year &#125;&#125;</p><p>{{ first_name }}</p>';
+
+        $out = NewsletterHtmlFormatter::fillDateTokens($html, $date);
+
+        $this->assertSame('<p>December 31, 2026</p><p>&copy; 2026 UHPH</p><p>2026</p><p>{{ first_name }}</p>', $out);
+    }
+
+    public function test_preheader_is_inserted_hidden_right_after_body(): void
+    {
+        $html = '<html><head></head><body style="margin:0"><p>Hello</p></body></html>';
+        $out = NewsletterHtmlFormatter::insertPreheader($html, 'Big news & more <inside>');
+
+        $this->assertMatchesRegularExpression('/<body style="margin:0"><div style="display:none;[^"]*">Big news &amp; more &lt;inside&gt;/', $out);
+        $this->assertStringContainsString('<p>Hello</p>', $out);
+        $this->assertSame(1, substr_count($out, 'display:none'));
+    }
+
+    public function test_empty_preheader_leaves_html_unchanged(): void
+    {
+        $html = '<body><p>Hello</p></body>';
+        $this->assertSame($html, NewsletterHtmlFormatter::insertPreheader($html, '   '));
+        $this->assertSame($html, NewsletterHtmlFormatter::insertPreheader($html, null));
+    }
+
+    public function test_preheader_without_body_tag_is_prepended(): void
+    {
+        $out = NewsletterHtmlFormatter::insertPreheader('<p>Hi</p>', 'Preview');
+        $this->assertStringStartsWith('<div style="display:none;', $out);
+        $this->assertStringEndsWith('<p>Hi</p>', $out);
+    }
+
+    public function test_outlook_fixed_width_table_survives_formatting(): void
+    {
+        $html = '<!DOCTYPE html><html><head><style>.newsletter-container { max-width: 640px; margin: 0 auto; }</style></head><body>'
+            . '<!--[if mso]><table role="presentation" width="640" align="center" cellpadding="0" cellspacing="0" border="0" style="width:640px;"><tr><td><![endif]-->'
+            . '<div class="newsletter-container" style="max-width: 640px; margin: 0 auto;"><p>Hello</p></div>'
+            . '<!--[if mso]></td></tr></table><![endif]-->'
+            . '</body></html>';
+
+        $out = $this->formatter()->format($html);
+
+        $this->assertStringContainsString('<!--[if mso]><table role="presentation" width="640"', $out);
+        $this->assertStringContainsString('<!--[if mso]></td></tr></table><![endif]-->', $out);
+        $this->assertMatchesRegularExpression('/class="newsletter-container"[^>]*style="[^"]*max-width: 640px/', $out);
+    }
 }

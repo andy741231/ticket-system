@@ -159,7 +159,7 @@ const getDisplayTitle = (team, selectedProgram) => {
                         <span class="text-xs text-gray-500 dark:text-gray-400 mt-1">{{ team.degree }}</span>
                       </h3>
                     </Link>
-                    <p class="text-sm text-uh-teal dark:text-uh-teal-light mt-1">
+                    <p class="text-sm text-uh-green dark:text-uh-teal mt-1">
                       {{ getDisplayTitle(team, searchForm.program) }}
                     </p>
                     <div class="flex justify-center space-x-4 mt-2">

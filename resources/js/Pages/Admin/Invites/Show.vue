@@ -4,19 +4,20 @@ import { Head, Link, router } from '@inertiajs/vue3';
 import PrimaryButton from '@/Components/PrimaryButton.vue';
 import DangerButton from '@/Components/DangerButton.vue';
 import SecondaryButton from '@/Components/SecondaryButton.vue';
+import { confirmDialog, toast } from '@/Utils/dialog';
 
 const props = defineProps({
     invite: Object,
 });
 
-const resendInvite = () => {
-    if (confirm('Are you sure you want to resend this invitation?')) {
+const resendInvite = async () => {
+    if (await confirmDialog('Are you sure you want to resend this invitation?', { title: 'Resend invitation', confirmText: 'Resend' })) {
         router.post(route('admin.invites.resend', props.invite.id));
     }
 };
 
-const cancelInvite = () => {
-    if (confirm('Are you sure you want to cancel this invitation?')) {
+const cancelInvite = async () => {
+    if (await confirmDialog('Are you sure you want to cancel this invitation?', { title: 'Cancel invitation', danger: true, confirmText: 'Cancel invitation', cancelText: 'Keep' })) {
         router.delete(route('admin.invites.destroy', props.invite.id));
     }
 };
@@ -64,7 +65,7 @@ const formatDate = (dateString) => {
 const copyInviteLink = () => {
     const inviteUrl = route('invites.accept', props.invite.token);
     navigator.clipboard.writeText(inviteUrl).then(() => {
-        alert('Invite link copied to clipboard!');
+        toast('Invite link copied to clipboard!');
     });
 };
 </script>
@@ -74,16 +75,18 @@ const copyInviteLink = () => {
         <Head title="Invitation Details" />
 
         <template #header>
-            <div class="flex justify-between items-center">
-                <h2 class="font-semibold text-xl text-gray-800 leading-tight">
-                    Invitation Details
-                </h2>
-                <Link :href="route('admin.invites.index')">
-                    <SecondaryButton>
-                        Back to Invitations
-                    </SecondaryButton>
-                </Link>
-            </div>
+          <div class="max-w-3xl mx-auto sm:px-6 lg:px-8">
+              <div class="flex justify-between items-center">
+                  <h2 class="font-semibold text-xl text-gray-800 leading-tight">
+                      Invitation Details
+                  </h2>
+                  <Link :href="route('admin.invites.index')">
+                      <SecondaryButton>
+                          Back to Invitations
+                      </SecondaryButton>
+                  </Link>
+              </div>
+          </div>
         </template>
 
         <div class="py-12">

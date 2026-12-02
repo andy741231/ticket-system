@@ -64,7 +64,7 @@ const canManageUsers = useHasAny(['hub.user.manage']);
             <div class="flex space-x-4 mb-8">
                 <Link
                     :href="route('tickets.index')"
-                    class="inline-flex items-center px-4 py-2 bg-uh-teal text-white border border-transparent rounded-md font-semibold text-xs uppercase tracking-widest hover:bg-uh-teal-dark focus:outline-none focus:border-uh-teal-dark focus:ring focus:ring-uh-teal-light disabled:opacity-25 transition"
+                    class="inline-flex items-center px-4 py-2 bg-uh-green text-white border border-transparent rounded-md font-semibold text-xs uppercase tracking-widest hover:bg-uh-forest focus:outline-none focus-visible:ring-2 focus-visible:ring-uh-teal focus-visible:ring-offset-2 disabled:opacity-25 transition"
                 >
                     View Tickets
                 </Link>

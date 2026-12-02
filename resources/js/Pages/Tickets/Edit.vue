@@ -17,6 +17,7 @@ import Datepicker from '@vuepic/vue-datepicker';
 import '@vuepic/vue-datepicker/dist/main.css';
 import { useHasAny } from '@/Extensions/useAuthz';
 import axios from 'axios';
+import { confirmDialog, alertDialog } from '@/Utils/dialog';
 
 const props = defineProps({
     ticket: {
@@ -88,7 +89,7 @@ const deletingProof = ref({});
 // Delete a proof image
 const deleteProofImage = async (image) => {
     if (!image || !image.id) return;
-    const confirmed = window.confirm(`Delete proof "${image.original_name || 'Untitled'}"? This action cannot be undone.`);
+    const confirmed = await confirmDialog(`Delete proof "${image.original_name || 'Untitled'}"? This action cannot be undone.`, { title: 'Delete proof', danger: true, confirmText: 'Delete' });
     if (!confirmed) return;
 
     deletingProof.value = { ...deletingProof.value, [image.id]: true };
@@ -97,7 +98,7 @@ const deleteProofImage = async (image) => {
         await loadProofImages();
     } catch (e) {
         console.error('Failed to delete proof image:', e);
-        window.alert(e?.response?.data?.message || 'Failed to delete proof image.');
+        await alertDialog(e?.response?.data?.message || 'Failed to delete proof image.', { variant: 'error', title: 'Delete failed' });
     } finally {
         deletingProof.value = { ...deletingProof.value, [image.id]: false };
     }

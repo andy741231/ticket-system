@@ -13,7 +13,8 @@ return new class extends Migration
     {
         Schema::create('directory_affiliate_programs', function (Blueprint $table) {
             $table->id();
-            $table->foreignId('directory_team_id')->constrained()->onDelete('cascade');
+            // Explicit table: constrained() would guess `directory_teams`
+            $table->foreignId('directory_team_id')->constrained('directory_team')->onDelete('cascade');
             $table->string('title', 100);
             $table->text('program');
             $table->timestamps();

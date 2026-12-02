@@ -7,8 +7,9 @@ defineProps({
 </script>
 
 <template>
-    <div v-show="message">
-        <p class="text-sm text-red-600">
+    <!-- aria-live: screen readers announce the message when it appears -->
+    <div v-show="message" aria-live="polite">
+        <p class="text-sm text-red-600 dark:text-red-400">
             {{ message }}
         </p>
     </div>

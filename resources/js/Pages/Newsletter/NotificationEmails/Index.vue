@@ -1,4 +1,5 @@
 <script setup>
+import { confirmDialog, alertDialog } from '@/Utils/dialog';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import { Head, Link, router, useForm, usePage } from '@inertiajs/vue3';
 import { computed, ref } from 'vue';
@@ -70,7 +71,7 @@ function updateEmailGroups(item, groupId, checked) {
     groupIds.delete(groupId);
   }
   if (!groupIds.size) {
-    alert('Please keep at least one group assigned.');
+    alertDialog('Please keep at least one group assigned.', { variant: 'warning', title: 'At least one group needed' });
     return;
   }
   router.put(
@@ -84,8 +85,8 @@ function toggleGroupEditor(id) {
   expandedGroupsFor.value = expandedGroupsFor.value === id ? null : id;
 }
 
-function deleteEmail(item) {
-  if (confirm(`Remove "${item.email}" from notification recipients?`)) {
+async function deleteEmail(item) {
+  if (await confirmDialog(`Remove "${item.email}" from notification recipients?`, { danger: true, title: 'Remove recipient', confirmText: 'Remove' })) {
     router.delete(route('newsletter.notification-emails.destroy', item.id), {
       preserveScroll: true,
     });
@@ -101,30 +102,32 @@ const activeCount = computed(() => props.emails.filter((e) => e.is_active).lengt
 
     <!-- ── Header ─────────────────────────────────────────────────── -->
     <template #header>
-      <div class="flex items-center justify-between">
-        <div class="flex items-center gap-4">
-          <Link
-            :href="route('newsletter.subscribers.index')"
-            class="inline-flex items-center p-2 text-uh-gray hover:text-uh-slate bg-uh-cream/50 hover:bg-uh-cream rounded-lg transition-colors duration-200"
-          >
-            <ArrowLeftIcon class="w-5 h-5" />
-          </Link>
-          <div>
-            <h2 class="text-2xl font-bold text-uh-slate dark:text-uh-white leading-tight">
-              Notification Emails
-            </h2>
-            <p class="mt-1 text-sm text-uh-gray dark:text-uh-cream/70">
-              Recipients that receive an alert whenever a new subscriber joins one of their assigned groups.
-            </p>
+      <div class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-4">
+            <Link
+              :href="route('newsletter.subscribers.index')"
+              class="inline-flex items-center p-2 text-uh-gray hover:text-uh-slate bg-uh-cream/50 hover:bg-uh-cream rounded-lg transition-colors duration-200"
+            >
+              <ArrowLeftIcon class="w-5 h-5" />
+            </Link>
+            <div>
+              <h2 class="text-2xl font-bold text-uh-slate dark:text-uh-white leading-tight">
+                Notification Emails
+              </h2>
+              <p class="mt-1 text-sm text-uh-gray dark:text-uh-cream/70">
+                Recipients that receive an alert whenever a new subscriber joins one of their assigned groups.
+              </p>
+            </div>
           </div>
+          <button
+            @click="showAddModal = true"
+            class="inline-flex items-center gap-2 px-4 py-2 bg-uh-red hover:bg-uh-brick text-white text-sm font-medium rounded-lg transition-colors duration-200 shadow-sm"
+          >
+            <PlusIcon class="w-4 h-4" />
+            Add Email
+          </button>
         </div>
-        <button
-          @click="showAddModal = true"
-          class="inline-flex items-center gap-2 px-4 py-2 bg-uh-red hover:bg-uh-brick text-white text-sm font-medium rounded-lg transition-colors duration-200 shadow-sm"
-        >
-          <PlusIcon class="w-4 h-4" />
-          Add Email
-        </button>
       </div>
     </template>
 

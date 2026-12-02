@@ -1,4 +1,5 @@
 <script setup>
+import { confirmDialog } from '@/Utils/dialog';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import { Head, Link, router } from '@inertiajs/vue3';
 import { ref } from 'vue';
@@ -7,8 +8,8 @@ const props = defineProps({
   templates: Object,
 });
 
-function deleteTemplate(t) {
-  if (confirm(`Delete template "${t.name}"? This cannot be undone.`)) {
+async function deleteTemplate(t) {
+  if (await confirmDialog(`Delete template "${t.name}"? This cannot be undone.`, { danger: true, title: 'Delete template', confirmText: 'Delete' })) {
     router.delete(route('newsletter.templates.destroy', t));
   }
 }

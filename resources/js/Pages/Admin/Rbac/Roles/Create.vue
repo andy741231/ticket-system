@@ -32,17 +32,19 @@ function submit() {
 
   <AuthenticatedLayout>
     <template #header>
-      <div class="flex items-center justify-between">
-        <h2 class="text-xl font-semibold leading-tight text-gray-800 dark:text-gray-200">Create Role</h2>
-        <div class="flex items-center gap-3">
-          <div class="text-xs text-gray-600 dark:text-gray-300 flex items-center gap-1">
-            <span>Context:</span>
-            <span class="inline-flex items-center rounded-full border border-uh-gold bg-uh-cream px-2 py-0.5 text-uh-black">
-              <span v-if="currentApp">{{ currentApp.name }}</span>
-              <span v-else class="font-mono">{{ currentAppSlug || 'global' }}</span>
-            </span>
+      <div class="mx-auto max-w-3xl sm:px-6 lg:px-8">
+        <div class="flex items-center justify-between">
+          <h2 class="text-xl font-semibold leading-tight text-gray-800 dark:text-gray-200">Create Role</h2>
+          <div class="flex items-center gap-3">
+            <div class="text-xs text-gray-600 dark:text-gray-300 flex items-center gap-1">
+              <span>Context:</span>
+              <span class="inline-flex items-center rounded-full border border-uh-gold bg-uh-cream px-2 py-0.5 text-uh-black">
+                <span v-if="currentApp">{{ currentApp.name }}</span>
+                <span v-else class="font-mono">{{ currentAppSlug || 'global' }}</span>
+              </span>
+            </div>
+            <Link :href="route('admin.rbac.roles.index')" class="text-sm text-uh-teal hover:underline">Back to Roles</Link>
           </div>
-          <Link :href="route('admin.rbac.roles.index')" class="text-sm text-uh-teal hover:underline">Back to Roles</Link>
         </div>
       </div>
     </template>
@@ -93,7 +95,7 @@ function submit() {
           </div>
 
           <div class="flex items-center gap-2">
-            <button type="submit" :disabled="form.processing || isReadOnly" class="inline-flex items-center rounded-md bg-uh-teal px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-uh-teal/90 disabled:opacity-60">Create Role</button>
+            <button type="submit" :disabled="form.processing || isReadOnly" class="inline-flex items-center rounded-md bg-uh-green px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-uh-forest disabled:opacity-60">Create Role</button>
             <Link :href="route('admin.rbac.roles.index')" class="text-sm text-gray-700 hover:underline dark:text-gray-300">Cancel</Link>
           </div>
         </form>

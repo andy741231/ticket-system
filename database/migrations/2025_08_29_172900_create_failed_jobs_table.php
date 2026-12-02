@@ -8,6 +8,12 @@ return new class extends Migration
 {
     public function up()
     {
+        // failed_jobs is already created by an earlier migration on fresh installs;
+        // this duplicate only creates it where that one didn't run.
+        if (Schema::hasTable('failed_jobs')) {
+            return;
+        }
+
         Schema::create("failed_jobs", function (Blueprint $table) {
             $table->id();
             $table->string("uuid")->unique();
@@ -21,6 +27,7 @@ return new class extends Migration
 
     public function down()
     {
-        Schema::dropIfExists("failed_jobs");
+        // No-op: rolling this back must not drop failed_jobs, which the earlier
+        // migration (or this one's guard) leaves in place.
     }
 };
