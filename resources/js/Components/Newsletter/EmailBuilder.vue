@@ -256,6 +256,13 @@ const isApplying = ref(false);
 
 // UI State
 const editor = ref(null);
+// Spacing for newly added text and heading blocks (no gap below; the next
+// block's top padding spaces them). Existing blocks keep their own padding.
+const DEFAULT_CONTENT_PADDING = '15px 35px 0';
+
+// New headings are bold; older headings without a saved weight render at 600
+const DEFAULT_HEADING_WEIGHT = '700';
+
 const showPreview = ref(false);
 const showSourceEditor = ref(false);
 const sourceContent = ref('');
@@ -573,6 +580,20 @@ const blockBorderStyle = ref('solid');
 // Columns editor state
 const columnCount = ref(2);
 const columnGap = ref('20px');
+const columnItemGap = ref('10px');
+// Space between blocks stacked in the same cell (Columns setting "itemGap")
+const DEFAULT_CELL_ITEM_GAP = '10px';
+function cellItemGapPx(data) {
+  const m = String(data?.itemGap ?? DEFAULT_CELL_ITEM_GAP).trim().match(/^(\d+)(px)?$/);
+  return m ? Math.min(200, parseInt(m[1], 10)) : 10;
+}
+// Text and headings in a cell have no padding of their own: the cell and the
+// space between blocks do the spacing, so they line up with each other
+function cellItemHtml(it) {
+  if (!it) return '';
+  if ((it.type === 'text' || it.type === 'heading') && it.data) return getBlockHtml(it.type, { ...it.data, padding: '0' });
+  return it.content || getBlockHtml(it.type || 'text', it.data || {});
+}
 const columnsContent = ref([]); // array of strings
 
 // Table list nested state
@@ -626,14 +647,14 @@ const emailBlocks = ref([
       content: '<p>Click to edit this text...</p>',
       fontSize: '16px',
       lineHeight: '1.6',
-      padding: '15px 50px',
+      padding: DEFAULT_CONTENT_PADDING,
       fullWidth: false
     },
     content: getBlockHtml('text', {
       content: '<p>Click to edit this text...</p>',
       fontSize: '16px',
       lineHeight: '1.6',
-      padding: '15px 50px',
+      padding: DEFAULT_CONTENT_PADDING,
       fullWidth: false
     }),
     editable: true,
@@ -961,7 +982,7 @@ function getDefaultEmailStructure() {
           content: '<p>Start writing your email content here...</p>',
           fontSize: '16px',
           lineHeight: '1.6',
-          padding: '15px 50px',
+          padding: DEFAULT_CONTENT_PADDING,
           fullWidth: false
         },
         editable: true,
@@ -1434,6 +1455,8 @@ function asCellItem(b) {
 function asTopLevelBlock(it) {
   const data = { ...(it.data || {}) };
   if (it.type === 'text') data.padding = createBlock('text').data.padding;
+  // A heading read back from a cell's HTML has no padding of its own
+  if (it.type === 'heading' && (!data.padding || data.padding === '0')) data.padding = createBlock('heading').data.padding;
   return { id: it.id, type: it.type, data, content: getBlockHtml(it.type, data) };
 }
 // The top-level block being dragged, when it is one that can go in a cell
@@ -1669,6 +1692,7 @@ function openColumnsEditor(block) {
   if (activeEditorKey.value !== null && activeEditorKey.value !== 'columns') finishActiveEdit();
   editingBlock.value = block.id;
   columnGap.value = block.data?.gap || '20px';
+  columnItemGap.value = block.data?.itemGap ?? DEFAULT_CELL_ITEM_GAP;
   const shape = gridShape(block.data);
   columnCount.value = shape.cols;
   gridRowCount.value = shape.rows;
@@ -2317,15 +2341,19 @@ function createBlock(type) {
       content: '<p>Click to edit this text...</p>',
       fontSize: '16px',
       lineHeight: '1.6',
-      padding: '15px 50px',
+      padding: DEFAULT_CONTENT_PADDING,
+      margin: '0',
       fullWidth: false
     },
     heading: { 
       content: 'Your Heading Here', 
       level: 2,
       fontSize: '22px',
-      fontWeight: '600',
-      padding: '15px 12px',
+      fontWeight: DEFAULT_HEADING_WEIGHT,
+      // UH Red, the first preset in the colour picker
+      color: '#c8102e',
+      padding: DEFAULT_CONTENT_PADDING,
+      margin: '0',
       fullWidth: false
     },
     image: { 
@@ -2664,14 +2692,16 @@ function getBlockHtml(type, data, ctx = {}) {
         const { cols, rows: rowCount } = gridShape(data);
         const cells = normalizeCells(data);
         const slot = slotWidth();
-        const getInner = (cell, c) => (Array.isArray(cell?.items) ? cell.items : []).map(it => {
-          if (!it) return '';
-          // Text inside a cell has no padding of its own
-          if (it.type === 'text' && it.data) return getBlockHtml('text', { ...it.data, padding: '0' });
+        const itemGap = cellItemGapPx(data);
+        const getInner = (cell, c) => (Array.isArray(cell?.items) ? cell.items : []).filter(Boolean).map((it, i) => {
           // Images are always rebuilt for this cell's width (Outlook width attribute),
           // so moved items and older cached HTML get the right size
-          if (it.type === 'image') return getBlockHtml('image', it.data || {}, { slotWidth: columnCellWidth(data, c, slot) });
-          return it.content || getBlockHtml(it.type || 'text', it.data || {});
+          const html = it.type === 'image'
+            ? getBlockHtml('image', it.data || {}, { slotWidth: columnCellWidth(data, c, slot) })
+            : cellItemHtml(it);
+          // Blocks after the first get the space between blocks as top padding
+          // (padding, not margin: Outlook ignores margins on divs)
+          return i > 0 && itemGap > 0 ? `<div data-cell-gap style="padding-top: ${itemGap}px;">${html}</div>` : html;
         }).join('');
         let gapPx = 20;
         const gm = String(data.gap || '20px').match(/^(\d+)px$/);
@@ -2860,6 +2890,8 @@ const headingAlign = ref('left');
 const headingColor = ref('#333333');
 const headingHasFormatting = ref(false);
 const HEADING_SIZES = { 1: '28px', 2: '22px', 3: '18px' };
+const headingWeight = ref(DEFAULT_HEADING_WEIGHT);
+const HEADING_WEIGHTS = [{ value: '400', label: 'Regular' }, { value: '600', label: 'Semibold' }, { value: '700', label: 'Bold' }];
 
 function openHeadingEditor(block) {
   const raw = String(block.data?.content || '');
@@ -2872,6 +2904,8 @@ function openHeadingEditor(block) {
   headingLevel.value = Math.min(3, Number(block.data?.level || tagLevel || 2));
   headingAlign.value = block.data?.align || raw.match(/text-align\s*:\s*(left|center|right)/i)?.[1] || 'left';
   headingColor.value = block.data?.color || '#333333';
+  // Older headings have no weight saved and render at 600
+  headingWeight.value = String(block.data?.fontWeight || '600');
   showHeadingEditor.value = true;
 }
 
@@ -2892,6 +2926,7 @@ function headingPayload() {
     level: Number(headingLevel.value),
     align: headingAlign.value,
     color: headingColor.value,
+    fontWeight: headingWeight.value,
     // keep a custom size unless the level changed
     ...(levelChanged || !blk?.data?.fontSize ? { fontSize: HEADING_SIZES[headingLevel.value] } : { fontSize: blk.data.fontSize }),
   };
@@ -3647,6 +3682,7 @@ function columnsPayload() {
   return {
     ...shape,
     gap: columnGap.value,
+    itemGap: `${cellItemGapPx({ itemGap: columnItemGap.value })}px`,
     ratio: cols === 2 ? columnLayout.value : 'equal',
     widths: keepWidths && cols === 2 && columnLayout.value === (blk.data.ratio || '50-50') ? blk.data.widths : undefined,
     stackOnMobile: columnStack.value,
@@ -4354,15 +4390,16 @@ function readBlockData(block, root) {
 function readCellItems(items, cell, placeholderText = null) {
   const list = Array.isArray(items) ? items : [];
   if (!cell) return list;
-  const children = [...cell.children];
+  // Unwrap the "space between blocks" wrappers so each child is one item again
+  const children = [...cell.children].map((el) => (el.hasAttribute('data-cell-gap') && el.children.length === 1 ? el.firstElementChild : el));
   if (!children.length || (placeholderText && !list.length && placeholderText.test(cell.textContent.trim()))) return [];
-  const rendered = (it) => (it.type === 'text' && it.data ? getBlockHtml('text', { ...it.data, padding: '0' }) : (it.content || getBlockHtml(it.type || 'text', it.data || {})));
+  const rendered = (it) => cellItemHtml(it);
   if (children.length === list.length) {
     return list.map((it, i) => {
       const html = children[i].outerHTML;
       if (normalizeMarkup(html) === normalizeMarkup(rendered(it))) return it;
       const read = readBlockFromHtml(it, html);
-      if (it.type === 'text') read.data = { ...read.data, padding: it.data?.padding ?? '0' };
+      if (it.type === 'text' || it.type === 'heading') read.data = { ...read.data, padding: it.data?.padding ?? '0' };
       return { ...read, content: getBlockHtml(read.type, read.data) };
     });
   }
@@ -4944,7 +4981,8 @@ function insertTokenIntoEditor(token) {
                         ></div>
 
                         <!-- Nested items with controls -->
-                        <div v-for="(it, idx) in cell.items" :key="it.id" :data-nested-id="it.id" class="group/item relative">
+                        <div v-for="(it, idx) in cell.items" :key="it.id" :data-nested-id="it.id" class="group/item relative"
+                             :style="idx > 0 ? { paddingTop: cellItemGapPx(block.data) + 'px' } : null">
                           <div class="max-w-full cursor-grab active:cursor-grabbing"
                                :class="(block.data?.align || 'center') === 'center' ? 'inline-block text-left' : ''"
                                title="Drag to move: within the cell, to another cell, or out into the email"
@@ -4953,7 +4991,7 @@ function insertTokenIntoEditor(token) {
                                @dragend="onNestedDragEnd"
                                @dblclick.stop="openNestedEditor(block.id, cellIdx, idx)"
                           >
-                            <div v-html="renderDateTokens(it.content)"></div>
+                            <div v-html="renderDateTokens(cellItemHtml(it))"></div>
                           </div>
                           <div class="absolute top-1 right-1 z-10 flex gap-1 bg-white/90 dark:bg-gray-800/90 shadow rounded px-1 py-0.5 opacity-0 group-hover/item:opacity-100 group-focus-within/item:opacity-100 pointer-events-none group-hover/item:pointer-events-auto group-focus-within/item:pointer-events-auto">
                             <button v-if="idx > 0" type="button" data-nested-move="up" @click.stop="moveNestedByStep(block.id, cellIdx, idx, 'up')" title="Move up" aria-label="Move up in this cell" class="px-1 py-0.5 text-[11px] text-gray-600 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"><font-awesome-icon :icon="['fas', 'arrow-up']" class="w-3 h-3" /></button>
@@ -5166,17 +5204,17 @@ function insertTokenIntoEditor(token) {
     <Teleport to="body">
     <!-- Preview Overlay -->
     <div v-if="showPreview" data-builder-dialog role="dialog" aria-modal="true" class="fixed inset-0 bg-black bg-opacity-60 z-50 flex items-center justify-center p-4" @click="handlePreviewBackdropClick" @keydown.esc="closePreview">
-      <div class="bg-white text-gray-700 rounded-lg shadow-xl max-w-3xl w-full max-h-full overflow-auto" @click.stop>
-        <div class="sticky top-0 z-10 bg-white flex items-center justify-between gap-3 p-3 border-b">
-          <h3 class="text-sm font-medium">Preview</h3>
-          <div class="inline-flex rounded-md border border-gray-300 p-0.5" role="group" aria-label="Preview size">
+      <div class="bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 rounded-lg shadow-xl max-w-3xl w-full max-h-full overflow-auto" @click.stop>
+        <div class="sticky top-0 z-10 bg-white dark:bg-gray-800 flex items-center justify-between gap-3 p-3 border-b border-gray-200 dark:border-gray-700">
+          <h3 class="text-sm font-medium text-gray-900 dark:text-gray-100">Preview</h3>
+          <div class="inline-flex rounded-md border border-gray-300 dark:border-gray-600 p-0.5" role="group" aria-label="Preview size">
             <button v-for="mode in [{ id: 'desktop', label: 'Desktop', icon: 'desktop' }, { id: 'mobile', label: 'Mobile', icon: 'mobile-screen' }]"
               :key="mode.id" type="button"
               @click="previewMode = mode.id"
               :aria-pressed="previewMode === mode.id"
               :data-preview-mode="mode.id"
               class="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-uh-red"
-              :class="previewMode === mode.id ? 'bg-gray-800 text-white' : 'text-gray-600 hover:bg-gray-100'">
+              :class="previewMode === mode.id ? 'bg-gray-800 text-white dark:bg-gray-100 dark:text-gray-900' : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700'">
               <font-awesome-icon :icon="['fas', mode.icon]" class="w-3.5 h-3.5" aria-hidden="true" />
               {{ mode.label }}
             </button>
@@ -5184,14 +5222,14 @@ function insertTokenIntoEditor(token) {
           <button
             type="button"
             @click="closePreview"
-            class="rounded-md p-1.5 text-gray-500 hover:bg-gray-100 hover:text-gray-800 focus:outline-none focus:ring-2 focus:ring-uh-red"
+            class="rounded-md p-1.5 text-gray-500 hover:bg-gray-100 hover:text-gray-800 dark:text-gray-300 dark:hover:bg-gray-700 dark:hover:text-gray-100 focus:outline-none focus:ring-2 focus:ring-uh-red"
             aria-label="Close preview"
             title="Close (Esc)"
           >
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="w-5 h-5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"/></svg>
           </button>
         </div>
-        <div class="p-4 bg-gray-100 flex justify-center">
+        <div class="p-4 bg-gray-100 dark:bg-gray-900 flex justify-center">
           <!-- No scripts run in the frame (sandbox without allow-scripts); same
                origin only so its height can be read to fit the content. -->
           <iframe
@@ -5838,6 +5876,10 @@ function insertTokenIntoEditor(token) {
             <label for="columns-gap" class="block text-sm font-medium mb-1">Space between cells</label>
             <input id="columns-gap" type="text" v-model="columnGap" placeholder="20px" class="w-32 p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded" />
           </div>
+          <div>
+            <label for="columns-item-gap" class="block text-sm font-medium mb-1">Space between blocks in a cell</label>
+            <input id="columns-item-gap" type="text" v-model="columnItemGap" placeholder="10px" class="w-32 p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded" />
+          </div>
           <p class="text-xs text-gray-500 dark:text-gray-400">Drag blocks from the block list into a cell, or click a cell's dropzone to choose one. Columns and rows can also be added or removed under the grid.</p>
         </div>
         <div class="flex gap-2 mt-5 justify-end">
@@ -6152,11 +6194,19 @@ function insertTokenIntoEditor(token) {
             </div>
           </div>
           <div>
+            <span id="heading-weight-label" class="block text-sm font-medium mb-1">Weight</span>
+            <div class="flex gap-1.5" role="group" aria-labelledby="heading-weight-label">
+              <button v-for="w in HEADING_WEIGHTS" :key="w.value" type="button" @click="headingWeight = w.value" :aria-pressed="headingWeight === w.value"
+                :style="{ fontWeight: w.value }"
+                :class="['px-3 py-1.5 text-sm rounded-md border transition-colors', headingWeight === w.value ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600']">{{ w.label }}</button>
+            </div>
+          </div>
+          <div>
             <span class="block text-sm font-medium mb-1">Color</span>
             <ColorPicker v-model="headingColor" :showAlpha="false" />
           </div>
           <div class="rounded border border-gray-200 dark:border-gray-600 bg-white p-4" aria-hidden="true">
-            <div :style="{ textAlign: headingAlign, color: headingColor, fontSize: HEADING_SIZES[headingLevel], fontWeight: 600, lineHeight: 1.3 }">{{ headingText || 'Heading' }}</div>
+            <div :style="{ textAlign: headingAlign, color: headingColor, fontSize: HEADING_SIZES[headingLevel], fontWeight: headingWeight, lineHeight: 1.3 }">{{ headingText || 'Heading' }}</div>
           </div>
         </div>
         <div class="flex gap-2 mt-5 justify-end">
