@@ -21,6 +21,7 @@ Newsletter images are tracked in a database-backed image library.
   - files moved out of `tmp/` when a new campaign is saved
   - files copied when a campaign is duplicated
 - **Edited versions** are separate "derived" files under `library/derived/{parentId}/`. The image block options create them: size, focus, crop, darken. The original file is never changed.
+  In the image dialog the preview and cropper share one stage: choose **Crop image** to edit, **Done cropping** to keep the rectangle and return to the preview, or **Remove crop** to clear a saved crop. Crop and appearance edits are available only for library images; pasted external image addresses are inserted unchanged.
 - The manage page is **Newsletter > Image library** (`/newsletter/media`).
 
 ## Deploy order

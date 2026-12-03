@@ -318,7 +318,7 @@ const headerLogoUploading = ref(false);
 // Bumped whenever the image dialog closes or its image changes, so late
 // responses (resolve, upload) for an earlier state are ignored. Not reactive.
 let imageEditorSeq = 0;
-let cropperReady = false;
+const cropperReady = ref(false);
 
 const IMAGE_OPTION_KEYS = ['mediaId', 'originalSrc', 'derivedId', 'sizeMode', 'fillHeight', 'focus', 'darken', 'crop', 'displayWidth'];
 const IMAGE_FOCUS_CSS = {
@@ -390,7 +390,7 @@ function loadImageSettings(data = {}) {
   imageNatural.value = null;
   applyImageOptions(data);
   enableCropTool.value = false;
-  cropperReady = false;
+  cropperReady.value = false;
   imageLoadedKey.value = null;
   imageResolving.value = false;
   if (!data.mediaId && !data.src) return;
@@ -445,15 +445,11 @@ function setImageSource(media, settings = null) {
   imagePreviewSrc.value = mediaPreviewUrl(media) || media.url;
   imageNatural.value = media.width && media.height ? { w: media.width, h: media.height } : null;
   applyImageOptions(settings);
-  enableCropTool.value = !!imageCrop.value;
+  // Existing crops open in the preview; crop editing is an explicit action.
+  enableCropTool.value = false;
   imageCropSrc.value = imagePreviewSrc.value;
   imageError.value = '';
-  cropperReady = false;
-  // vue-cropperjs doesn't watch :src
-  const src = imagePreviewSrc.value;
-  nextTick(() => {
-    if (imageCropSrc.value === src) imageCropper.value?.replace(src);
-  });
+  cropperReady.value = false;
 }
 
 // Ignore results of uploads / lookups that are still running
@@ -3037,22 +3033,19 @@ function setupCropEventListeners() {
   }
 }
 
-// Called when the cropper has loaded an image (also after replace()).
-// cropperjs only applies :auto-crop when it starts, so the saved crop box is
-// put back here.
+// Called when the cropper has loaded an image. auto-crop starts a full-image
+// box; a saved crop box is put back over it here.
 function onCropperReady() {
   setupCropEventListeners();
-  cropperReady = true;
+  cropperReady.value = true;
   const c = imageCropper.value;
   if (!c) return;
   try {
     const d = c.getImageData?.();
-    if (!imageMediaId.value && d?.naturalWidth && d?.naturalHeight) {
+    if (d?.naturalWidth && d?.naturalHeight) {
       imageNatural.value = { w: Math.round(d.naturalWidth), h: Math.round(d.naturalHeight) };
     }
     if (imageCrop.value) {
-      enableCropTool.value = true;
-      c.crop();
       c.setData({ ...imageCrop.value });
     }
   } catch (e) {
@@ -3060,37 +3053,33 @@ function onCropperReady() {
   }
 }
 
-// Toggle crop tool
+// Enter crop editing, or finish it and keep the crop box. enableCropTool is
+// only the editing mode now: the saved rectangle lives in imageCrop either way.
 function toggleCropTool() {
+  if (!enableCropTool.value && !imageMediaId.value) return;
+  if (enableCropTool.value && cropperReady.value) imageCrop.value = readCropRect();
   enableCropTool.value = !enableCropTool.value;
-  const c = imageCropper.value;
-  if (enableCropTool.value) {
-    c?.crop();
-  } else {
-    imageCrop.value = null;
-    imageCropModified.value = false;
-    c?.clear();
-  }
+  cropperReady.value = false;
+}
+
+// Leave crop editing without replacing the saved rectangle.
+function cancelCropEditing() {
+  enableCropTool.value = false;
+  cropperReady.value = false;
 }
 
 function resetImageCrop() {
   imageCrop.value = null;
   imageCropModified.value = false;
-  const c = imageCropper.value;
-  if (!c) return;
-  c.clear();
-  if (enableCropTool.value) {
-    // A fresh crop box over the whole image
-    c.reset();
-    c.crop();
-  }
+  cancelCropEditing();
 }
 
-// The crop box in natural px of the original, or null (no crop / too small)
+// The crop box in natural px of the original. Outside crop editing this is the
+// stored rectangle; while editing it is read from the live cropper when loaded.
 function readCropRect() {
+  if (!enableCropTool.value) return imageCrop.value;
   const c = imageCropper.value;
-  if (!cropperReady || !c) return imageCrop.value; // not loaded yet: keep what was there
-  if (!enableCropTool.value) return null;
+  if (!cropperReady.value || !c) return imageCrop.value; // not loaded yet: keep what was there
   let d;
   try {
     d = c.getData(true);
@@ -3142,6 +3131,8 @@ function currentDisplayWidth() {
   return Math.min(1400, Math.max(10, px || EMAIL_WIDTH));
 }
 const imageOptionsHintShown = computed(() => !imageMediaId.value && !!imageCropSrc.value && !imageResolving.value);
+const imageOptionsDisabled = computed(() => !imageMediaId.value || imageResolving.value || imageSaving.value || imageUploading.value);
+const imageCropNotReady = computed(() => enableCropTool.value && !cropperReady.value);
 const imageDisplayWidthPx = computed(() => (showImageUpload.value ? currentDisplayWidth() : null));
 
 // Live preview box (decorative; the email gets the server-made image)
@@ -3174,11 +3165,32 @@ const imagePreviewStyle = computed(() => {
     aspectRatio: ratio || '3 / 2',
     marginLeft,
     marginRight,
+    display: 'block',
+    maxWidth: '100%',
     backgroundImage: `linear-gradient(rgba(0,0,0,${a}), rgba(0,0,0,${a})), ${cssUrl(imagePreviewSrc.value)}`,
     backgroundSize: `100% 100%, ${size}`,
     backgroundPosition: `center center, ${position}`,
     backgroundRepeat: 'no-repeat',
   };
+});
+
+// Natural dimensions drive the preview aspect ratio. External images have no
+// cropper by default, so measure them with a detached image; late loads for a
+// source that has since been replaced are ignored.
+let imageNaturalLoadSeq = 0;
+watch(imagePreviewSrc, (src) => {
+  const seq = ++imageNaturalLoadSeq;
+  if (!src || typeof window === 'undefined' || typeof window.Image === 'undefined') return;
+  const img = new window.Image();
+  const finish = () => {
+    if (seq !== imageNaturalLoadSeq || imagePreviewSrc.value !== src) return;
+    const w = Math.round(img.naturalWidth);
+    const h = Math.round(img.naturalHeight);
+    if (w > 0 && h > 0) imageNatural.value = { w, h };
+  };
+  img.onload = finish;
+  img.src = src;
+  if (img.complete && img.naturalWidth) finish();
 });
 
 // Edge to edge always fills the width
@@ -3252,7 +3264,7 @@ function resetImageEditorState() {
   imageCropSrc.value = null;
   imageCropModified.value = false;
   enableCropTool.value = false;
-  cropperReady = false;
+  cropperReady.value = false;
   imageMediaId.value = null;
   imageOriginalSrc.value = null;
   imagePreviewSrc.value = null;
@@ -3305,7 +3317,7 @@ function useImageUrl() {
   cancelPendingImageWork();
   imageCropModified.value = false;
   enableCropTool.value = false;
-  cropperReady = false;
+  cropperReady.value = false;
   imageMediaId.value = null; // options stay off for images from other sites
   imageOriginalSrc.value = url;
   imagePreviewSrc.value = url;
@@ -4013,8 +4025,13 @@ watch(anyDialogOpen, async (open) => {
     const dialog = topDialogElement();
     if (dialog && !dialog.contains(document.activeElement)) {
       const items = focusableIn(dialog);
-      const field = items.find((x) => /^(INPUT|TEXTAREA|SELECT)$/.test(x.tagName) && x.type !== 'file') || items[0];
-      field?.focus();
+      const preferred = dialog.querySelector('[data-dialog-focus]');
+      if (preferred) {
+        preferred.focus({ preventScroll: true });
+      } else {
+        const field = items.find((x) => /^(INPUT|TEXTAREA|SELECT)$/.test(x.tagName) && x.type !== 'file') || items[0];
+        field?.focus();
+      }
     }
   } else if (focusBeforeDialog && document.contains(focusBeforeDialog)) {
     focusBeforeDialog.focus();
@@ -5240,204 +5257,252 @@ function insertTokenIntoEditor(token) {
 
     <!-- Block Editors -->
     <!-- Image Upload / Crop Modal -->
-    <div v-if="showImageUpload" data-builder-dialog role="dialog" aria-modal="true" aria-labelledby="eb-image-dialog-title" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-      <div class="dark:bg-gray-800 bg-white text-gray-700 dark:text-gray-200 rounded-lg p-6 w-[44rem] max-w-full max-h-[calc(100vh-2rem)] overflow-y-auto">
-        <h3 id="eb-image-dialog-title" class="text-lg font-medium mb-4 text-gray-900 dark:text-gray-100">Image</h3>
-        <div class="space-y-3">
-          <!-- Source: upload (click or drop), the library, or an address -->
-          <label
-            class="flex flex-col items-center justify-center gap-1 w-full rounded-lg border-2 border-dashed text-center transition-colors focus-within:ring-2 focus-within:ring-blue-500"
-            :class="[
-              imageCropSrc ? 'py-3' : 'py-8',
-              imageSaving ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer',
-              imageDragOver ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20' : 'border-gray-300 dark:border-gray-600',
-              imageDragOver || imageSaving ? '' : 'hover:border-blue-400 hover:bg-gray-50 dark:hover:bg-gray-700/50'
-            ]"
-            @dragover.prevent="imageDragOver = !imageSaving"
-            @dragleave="imageDragOver = false"
-            @drop.prevent="onImageDrop"
-          >
-            <font-awesome-icon :icon="['fas', 'upload']" class="w-5 h-5 text-gray-400" aria-hidden="true" />
-            <span class="text-sm font-medium">{{ imageUploading ? 'Uploading…' : (imageCropSrc ? 'Replace image' : 'Drop an image here, or click to choose') }}</span>
-            <span class="text-xs text-gray-600 dark:text-gray-300">{{ UPLOAD_HINT }}</span>
-            <input ref="imageFileInput" type="file" :accept="ACCEPT_ATTR" class="sr-only" :disabled="imageUploading || imageSaving" @change="handleImageUpload" />
-          </label>
-          <div class="flex flex-col sm:flex-row sm:items-end gap-2">
-            <button type="button" @click="openMediaLibrary('image')" :disabled="imageSaving"
-              class="px-3 py-2 text-sm rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-100 hover:bg-gray-100 dark:hover:bg-gray-600 disabled:opacity-50">Choose from library</button>
-            <div class="sm:ml-auto sm:w-56">
-              <MediaFolderSelect id="eb-image-upload-folder" v-model="uploadFolderId" />
-            </div>
-          </div>
-          <div v-if="!imageCropSrc" class="flex gap-2">
-            <input v-model="imageUrlInput" type="url" aria-label="Image address" placeholder="…or paste an image address (https://…)"
-              @keydown.enter.prevent="useImageUrl"
-              class="flex-1 p-2 text-sm border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded" />
-            <button type="button" @click="useImageUrl" class="px-3 py-2 text-sm rounded bg-gray-200 text-gray-800 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">Use address</button>
-          </div>
-          <p v-if="imageResolving" role="status" class="text-sm text-gray-600 dark:text-gray-300">Looking for this image in the library…</p>
-          <div v-if="imageCropSrc" class="space-y-2">
-            <!-- Why crop and the options below are off (outside the disabled controls, full contrast) -->
-            <p v-if="imageOptionsHintShown" id="eb-image-options-hint" class="text-sm text-gray-700 dark:text-gray-200">
-              Crop, size, position and darken work with images from the library. Upload the image or choose it from the library.
-            </p>
-            <!-- Crop Tool Toggle -->
-            <div class="flex items-center justify-between gap-2 px-3 py-2 rounded bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700">
-              <div class="flex items-center gap-2">
-                <font-awesome-icon :icon="['fas', 'crop']" class="w-4 h-4 text-gray-500 dark:text-gray-400" aria-hidden="true" />
-                <span id="eb-image-crop-label" class="text-sm font-medium text-gray-700 dark:text-gray-300">Crop</span>
+    <div v-if="showImageUpload" data-builder-dialog role="dialog" aria-modal="true" aria-labelledby="eb-image-dialog-title" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-4">
+      <div data-dialog-focus tabindex="-1" class="flex max-h-[94dvh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-gray-200 bg-white text-gray-700 shadow-2xl focus:outline-none dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200">
+        <header class="shrink-0 border-b border-gray-200 px-4 py-3 dark:border-gray-700 sm:px-5">
+          <p class="text-[11px] font-semibold uppercase tracking-[0.14em] text-gray-500 dark:text-gray-400">Newsletter editor</p>
+          <h3 id="eb-image-dialog-title" class="mt-0.5 text-lg font-medium text-gray-900 dark:text-gray-100">Image</h3>
+        </header>
+
+        <div class="min-h-0 overflow-y-auto flex-1 lg:grid lg:grid-cols-[minmax(0,1fr)_22rem]">
+          <!-- Workspace: one stage, with the source controls below it -->
+          <div class="min-w-0 space-y-4 p-4 sm:p-5">
+            <section aria-labelledby="eb-image-stage-title" class="space-y-3">
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+                <h4 id="eb-image-stage-title" class="text-sm font-semibold text-gray-900 dark:text-gray-100">
+                  {{ enableCropTool ? 'Crop image' : 'Email preview' }}
+                </h4>
+                <div class="ml-auto flex flex-wrap items-center gap-2">
+                  <button
+                    v-if="!enableCropTool"
+                    type="button"
+                    @click="toggleCropTool"
+                    :disabled="!imageCropSrc || imageOptionsDisabled"
+                    :aria-describedby="imageOptionsHintShown ? 'eb-image-options-hint' : undefined"
+                    class="rounded-md border border-blue-600 bg-blue-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:border-gray-300 disabled:bg-gray-200 disabled:text-gray-500 dark:disabled:border-gray-600 dark:disabled:bg-gray-700 dark:disabled:text-gray-400 dark:focus-visible:ring-offset-gray-800"
+                  >Crop image</button>
+                  <template v-else>
+                    <button
+                      type="button"
+                      @click="toggleCropTool"
+                      :disabled="imageCropNotReady"
+                      class="rounded-md border border-blue-600 bg-blue-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:border-gray-300 disabled:bg-gray-200 disabled:text-gray-500 dark:disabled:border-gray-600 dark:disabled:bg-gray-700 dark:disabled:text-gray-400 dark:focus-visible:ring-offset-gray-800"
+                    >Done cropping</button>
+                    <button
+                      type="button"
+                      @click="cancelCropEditing"
+                      class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600 dark:focus-visible:ring-offset-gray-800"
+                    >Cancel crop</button>
+                  </template>
+                  <button
+                    v-if="imageCrop"
+                    type="button"
+                    @click="resetImageCrop"
+                    :disabled="imageSaving || imageResolving"
+                    class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-red-700 transition-colors hover:bg-red-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-600 dark:bg-gray-700 dark:text-red-300 dark:hover:bg-gray-600 dark:focus-visible:ring-offset-gray-800"
+                  >Remove crop</button>
+                </div>
               </div>
-              <div class="flex items-center gap-3">
-                <button v-if="enableCropTool" type="button" @click="resetImageCrop"
-                  class="text-xs font-medium text-blue-700 dark:text-blue-300 hover:underline">Reset crop</button>
-                <button
-                  type="button"
-                  role="switch"
-                  :aria-checked="enableCropTool"
-                  aria-labelledby="eb-image-crop-label"
-                  :aria-describedby="imageOptionsHintShown ? 'eb-image-options-hint' : undefined"
-                  :disabled="!imageMediaId || imageResolving || imageSaving"
-                  @click="toggleCropTool"
-                  class="relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed"
-                  :class="enableCropTool ? 'bg-blue-600' : 'bg-gray-300 dark:bg-gray-600'"
-                >
-                  <span
-                    class="inline-block h-4 w-4 transform rounded-full bg-white transition-transform"
-                    :class="enableCropTool ? 'translate-x-6' : 'translate-x-1'"
+
+              <div class="rounded-lg border border-gray-200 bg-slate-100 p-2 dark:border-gray-700 dark:bg-gray-900 sm:p-4">
+                <div class="mx-auto w-full max-w-[700px] overflow-hidden rounded-sm bg-white text-gray-900 shadow-sm ring-1 ring-black/5">
+                  <VueCropper
+                    v-if="enableCropTool && imageCropSrc"
+                    :key="imageCropSrc"
+                    ref="imageCropper"
+                    :src="imageCropSrc"
+                    :view-mode="2"
+                    :background="false"
+                    :auto-crop="true"
+                    :auto-crop-area="1"
+                    :check-orientation="false"
+                    @ready="onCropperReady"
+                    class="block h-[min(52dvh,30rem)] min-h-72 w-full max-w-full overflow-hidden"
                   />
-                </button>
+                  <div
+                    v-else-if="imagePreviewStyle"
+                    data-image-preview
+                    aria-hidden="true"
+                    class="max-h-[30rem] overflow-y-auto overflow-x-hidden py-5"
+                    :class="imageFullWidth ? 'px-0' : 'px-4 sm:px-8'"
+                  >
+                    <div :style="imagePreviewStyle" class="max-w-full overflow-hidden"></div>
+                  </div>
+                  <div v-else class="flex h-64 items-center justify-center px-4 text-center">
+                    <div>
+                      <font-awesome-icon :icon="['fas', 'image']" class="mx-auto mb-2 h-8 w-8 text-gray-300" aria-hidden="true" />
+                      <p class="text-sm font-medium text-gray-500">Choose or paste an image to preview it here.</p>
+                    </div>
+                  </div>
+                </div>
               </div>
-            </div>
+              <p v-if="!enableCropTool && imageMediaId && imageCrop" class="text-xs text-gray-600 dark:text-gray-300">The crop is applied when you save.</p>
+            </section>
 
-            <!-- Cropper (vue-cropperjs doesn't watch :src; setImageSource calls replace()) -->
-            <div class="border border-gray-200 dark:border-gray-600 rounded overflow-hidden" :class="!enableCropTool ? 'opacity-50 pointer-events-none' : ''">
-              <VueCropper
-                ref="imageCropper"
-                :src="imageCropSrc"
-                :view-mode="2"
-                :background="false"
-                :auto-crop="false"
-                :auto-crop-area="1"
-                :check-orientation="false"
-                @ready="onCropperReady"
-                style="max-height: 420px; width: 100%;"
-              />
-            </div>
+            <!-- Source: upload (click or drop), the library, or an address -->
+            <section aria-label="Image source" class="space-y-3">
+              <label
+                class="flex w-full flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed text-center transition-colors focus-within:ring-2 focus-within:ring-blue-500"
+                :class="[
+                  imageCropSrc ? 'py-3' : 'py-8',
+                  imageSaving ? 'cursor-not-allowed opacity-60' : 'cursor-pointer',
+                  imageDragOver ? 'border-blue-500 bg-blue-50 dark:bg-blue-950' : 'border-gray-300 dark:border-gray-600',
+                  imageDragOver || imageSaving ? '' : 'hover:border-blue-400 hover:bg-gray-50 dark:hover:bg-gray-700/50'
+                ]"
+                @dragover.prevent="imageDragOver = !imageSaving"
+                @dragleave="imageDragOver = false"
+                @drop.prevent="onImageDrop"
+              >
+                <font-awesome-icon :icon="['fas', 'upload']" class="h-5 w-5 text-gray-400" aria-hidden="true" />
+                <span class="text-sm font-medium">{{ imageUploading ? 'Uploading…' : (imageCropSrc ? 'Replace image' : 'Drop an image here, or click to choose') }}</span>
+                <span class="text-xs text-gray-600 dark:text-gray-300">{{ UPLOAD_HINT }}</span>
+                <input ref="imageFileInput" type="file" :accept="ACCEPT_ATTR" class="sr-only" :disabled="imageUploading || imageSaving" @change="handleImageUpload" />
+              </label>
+              <div class="flex flex-col gap-2 sm:flex-row sm:items-end">
+                <button type="button" @click="openMediaLibrary('image')" :disabled="imageSaving"
+                  class="rounded border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 transition-colors hover:bg-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">Choose from library</button>
+                <div class="min-w-0 sm:ml-auto sm:w-56">
+                  <MediaFolderSelect id="eb-image-upload-folder" v-model="uploadFolderId" />
+                </div>
+              </div>
+              <div v-if="!imageCropSrc" class="flex min-w-0 flex-col gap-2 sm:flex-row">
+                <input v-model="imageUrlInput" type="url" aria-label="Image address" placeholder="…or paste an image address (https://…)"
+                  @keydown.enter.prevent="useImageUrl"
+                  class="min-w-0 flex-1 rounded border border-gray-300 p-2 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100" />
+                <button type="button" @click="useImageUrl" class="rounded bg-gray-200 px-3 py-2 text-sm text-gray-800 transition-colors hover:bg-gray-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">Use address</button>
+              </div>
+              <p v-if="imageResolving" role="status" class="text-sm text-gray-600 dark:text-gray-300">Looking for this image in the library…</p>
+            </section>
           </div>
 
-          <!-- Size & effects (library images only: the server makes the edited copy) -->
-          <fieldset :disabled="!imageMediaId || imageResolving" :aria-describedby="imageOptionsHintShown ? 'eb-image-options-hint' : undefined" class="space-y-3 rounded border border-gray-200 dark:border-gray-700 p-3">
-            <legend class="px-1 text-sm font-medium text-gray-900 dark:text-gray-100">Size &amp; effects</legend>
-            <!-- Only the controls are dimmed, so the legend and the hint keep full contrast -->
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4" :class="{ 'opacity-60': !imageMediaId || imageResolving }">
-              <div>
-                <span id="eb-image-size-label" class="block text-sm font-medium mb-1">Size</span>
-                <div role="radiogroup" aria-labelledby="eb-image-size-label" class="space-y-1">
-                  <label class="flex items-center gap-2 text-sm">
-                    <input type="radio" name="eb-image-size" value="original" v-model="imageSizeMode" class="text-blue-600 focus:ring-blue-500" />
-                    Original proportions
+          <!-- Settings -->
+          <aside class="min-w-0 border-t border-gray-200 bg-gray-50 p-4 dark:border-gray-700 dark:bg-gray-900/60 sm:p-5 lg:border-l lg:border-t-0">
+            <div class="space-y-4">
+              <section class="rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800" aria-labelledby="eb-image-layout-title">
+                <h4 id="eb-image-layout-title" class="text-sm font-semibold text-gray-900 dark:text-gray-100">Layout</h4>
+                <div class="mt-3 space-y-4">
+                  <div>
+                    <span id="image-align-label" class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">Alignment</span>
+                    <div class="grid grid-cols-3 gap-1.5" role="group" aria-labelledby="image-align-label">
+                      <button v-for="a in ['left', 'center', 'right']" :key="a" type="button" @click="imageAlign = a" :aria-pressed="imageAlign === a"
+                        :class="['min-w-0 rounded-md border px-2 py-1.5 text-sm capitalize transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500', imageAlign === a ? 'border-blue-600 bg-blue-600 text-white' : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-100 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600']">{{ a }}</button>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="mb-1 flex items-baseline justify-between gap-2">
+                      <label for="image-width" class="block text-sm font-medium text-gray-700 dark:text-gray-300">Width: {{ imageFullWidth ? 100 : imageWidthPct }}%</label>
+                      <span v-if="imageDisplayWidthPx" class="text-xs tabular-nums text-gray-600 dark:text-gray-300">≈ {{ imageDisplayWidthPx }} px</span>
+                    </div>
+                    <input id="image-width" v-model.number="imageWidthPct" type="range" min="10" max="100" step="1"
+                      :disabled="imageFullWidth" :aria-valuetext="`${imageWidthPct}%`"
+                      class="w-full accent-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-50" />
+                    <div class="mt-1 grid grid-cols-4 gap-1.5" role="group" aria-label="Width presets">
+                      <button v-for="w in IMAGE_WIDTHS" :key="w" type="button" @click="imageWidthPct = w" :aria-pressed="imageWidthPct === w" :disabled="imageFullWidth"
+                        :class="['rounded-md border px-2 py-1 text-xs transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50', imageWidthPct === w ? 'border-blue-600 bg-blue-600 text-white' : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-100 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600']">{{ w }}%</button>
+                    </div>
+                  </div>
+                  <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200">
+                    <input type="checkbox" v-model="imageFullWidth" class="rounded border-gray-300 text-blue-600 focus:ring-blue-500 dark:border-gray-600" />
+                    Edge to edge (no side padding)
                   </label>
-                  <label class="flex items-center gap-2 text-sm">
-                    <input type="radio" name="eb-image-size" value="fill" v-model="imageSizeMode" class="text-blue-600 focus:ring-blue-500" />
-                    Fill a fixed height (crops)
-                  </label>
                 </div>
-                <div v-if="imageSizeMode === 'fill'" class="mt-2">
-                  <label for="eb-image-fill-height" class="block text-xs text-gray-600 dark:text-gray-300 mb-1">Height (px)</label>
-                  <input id="eb-image-fill-height" v-model.number="imageFillHeight" type="number" min="40" max="1600" step="10"
-                    @change="imageFillHeight = clampInt(imageFillHeight, 40, 1600, 240)"
-                    class="w-28 p-1.5 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded text-sm" />
+              </section>
+
+              <section class="rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800" aria-labelledby="eb-image-appearance-title">
+                <h4 id="eb-image-appearance-title" class="text-sm font-semibold text-gray-900 dark:text-gray-100">Appearance</h4>
+                <p v-if="imageOptionsHintShown" id="eb-image-options-hint" class="mt-2 rounded-md border border-blue-200 bg-blue-50 p-2 text-sm text-gray-700 dark:border-blue-800 dark:bg-gray-900 dark:text-gray-200">
+                  Crop, size, position and darken work with images from the library. Upload the image or choose it from the library.
+                </p>
+                <div class="mt-3 space-y-4" :aria-describedby="imageOptionsHintShown ? 'eb-image-options-hint' : undefined">
+                  <div>
+                    <span id="eb-image-size-label" class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">Size</span>
+                    <div role="radiogroup" aria-labelledby="eb-image-size-label" class="space-y-1">
+                      <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200">
+                        <input type="radio" name="eb-image-size" value="original" v-model="imageSizeMode" :disabled="imageOptionsDisabled" class="text-blue-600 focus:ring-blue-500 disabled:opacity-60" />
+                        Original proportions
+                      </label>
+                      <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200">
+                        <input type="radio" name="eb-image-size" value="fill" v-model="imageSizeMode" :disabled="imageOptionsDisabled" class="text-blue-600 focus:ring-blue-500 disabled:opacity-60" />
+                        Fill a fixed height (crops)
+                      </label>
+                    </div>
+                  </div>
+
+                  <div v-if="imageSizeMode === 'fill'" class="grid grid-cols-1 gap-4">
+                    <div>
+                      <label for="eb-image-fill-height" class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">Height (px)</label>
+                      <input id="eb-image-fill-height" v-model.number="imageFillHeight" type="number" min="40" max="1600" step="10"
+                        :disabled="imageOptionsDisabled"
+                        @change="imageFillHeight = clampInt(imageFillHeight, 40, 1600, 240)"
+                        class="w-28 rounded border border-gray-300 p-1.5 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-60 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100" />
+                    </div>
+                    <div>
+                      <span id="eb-image-focus-label" class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">Position</span>
+                      <div class="grid w-24 grid-cols-3 gap-1" role="group" aria-labelledby="eb-image-focus-label">
+                        <button v-for="f in FOCUS_GRID" :key="f" type="button"
+                          :aria-pressed="imageFocus === f"
+                          :aria-label="`Focus: ${FOCUS_LABELS[f]}`" :title="FOCUS_LABELS[f]"
+                          :disabled="imageOptionsDisabled"
+                          @click="imageFocus = f"
+                          :class="['flex h-7 items-center justify-center rounded border focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50', imageFocus === f ? 'border-blue-600 bg-blue-600' : 'border-gray-300 bg-white hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-800 dark:hover:bg-gray-700']">
+                          <span class="h-1.5 w-1.5 rounded-full" :class="imageFocus === f ? 'bg-white' : 'bg-gray-400'"></span>
+                        </button>
+                      </div>
+                      <p class="mt-1 text-xs text-gray-600 dark:text-gray-300">Which part stays in view when the image is cropped to the height.</p>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label for="eb-image-darken" class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">Darken: {{ imageDarken }}%</label>
+                    <input id="eb-image-darken" v-model.number="imageDarken" type="range" min="0" max="80" step="5"
+                      :disabled="imageOptionsDisabled"
+                      :aria-valuetext="`${imageDarken}%`" class="w-full accent-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-60" />
+                  </div>
                 </div>
-              </div>
-              <div>
-                <span id="eb-image-focus-label" class="block text-sm font-medium mb-1">Position</span>
-                <div class="grid grid-cols-3 gap-1 w-24" role="group" aria-labelledby="eb-image-focus-label">
-                  <button v-for="f in FOCUS_GRID" :key="f" type="button"
-                    :aria-pressed="imageFocus === f"
-                    :aria-label="`Focus: ${FOCUS_LABELS[f]}`" :title="FOCUS_LABELS[f]"
-                    :disabled="imageSizeMode !== 'fill' || !imageMediaId || imageResolving"
-                    @click="imageFocus = f"
-                    :class="['h-7 rounded border flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed', imageFocus === f ? 'bg-blue-600 border-blue-600' : 'bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700']">
-                    <span class="w-1.5 h-1.5 rounded-full" :class="imageFocus === f ? 'bg-white' : 'bg-gray-400'"></span>
-                  </button>
+              </section>
+
+              <section class="rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800" aria-labelledby="eb-image-details-title">
+                <h4 id="eb-image-details-title" class="text-sm font-semibold text-gray-900 dark:text-gray-100">Image details</h4>
+                <div class="mt-3 space-y-4">
+                  <div>
+                    <label for="image-alt" class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">Description (alt text)</label>
+                    <input id="image-alt" v-model="imageAlt" type="text" placeholder="e.g. Students at the spring health fair"
+                      class="w-full min-w-0 rounded border border-gray-300 p-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100" />
+                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">Read aloud by screen readers and shown when images are blocked. Leave empty only for purely decorative images.</p>
+                  </div>
+                  <div>
+                    <label for="image-link" class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">Link (optional)</label>
+                    <input id="image-link" v-model="imageLink" type="url" placeholder="https://…"
+                      class="w-full min-w-0 rounded border border-gray-300 p-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100" />
+                  </div>
                 </div>
-                <p class="mt-1 text-xs text-gray-600 dark:text-gray-300">Which part stays in view when the image is cropped to the height.</p>
-              </div>
+              </section>
             </div>
-            <div :class="{ 'opacity-60': !imageMediaId || imageResolving }">
-              <label for="eb-image-darken" class="block text-sm font-medium mb-1">Darken: {{ imageDarken }}%</label>
-              <input id="eb-image-darken" v-model.number="imageDarken" type="range" min="0" max="80" step="5"
-                :aria-valuetext="`${imageDarken}%`" class="w-full accent-blue-600" />
-            </div>
-          </fieldset>
-
-          <!-- Details -->
-          <div>
-            <label for="image-alt" class="block text-sm font-medium mb-1">Description (alt text)</label>
-            <input id="image-alt" v-model="imageAlt" type="text" placeholder="e.g. Students at the spring health fair"
-              class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded" />
-            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">Read aloud by screen readers and shown when images are blocked. Leave empty only for purely decorative images.</p>
-          </div>
-          <div>
-            <label for="image-link" class="block text-sm font-medium mb-1">Link (optional)</label>
-            <input id="image-link" v-model="imageLink" type="url" placeholder="https://…"
-              class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded" />
-          </div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <span id="image-align-label" class="block text-sm font-medium mb-1">Alignment</span>
-              <div class="flex gap-1.5" role="group" aria-labelledby="image-align-label">
-                <button v-for="a in ['left', 'center', 'right']" :key="a" type="button" @click="imageAlign = a" :aria-pressed="imageAlign === a"
-                  :class="['px-3 py-1.5 text-sm rounded-md border capitalize transition-colors', imageAlign === a ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600']">{{ a }}</button>
-              </div>
-            </div>
-            <div>
-              <div class="flex items-baseline justify-between gap-2 mb-1">
-                <label for="image-width" class="block text-sm font-medium">Width: {{ imageFullWidth ? 100 : imageWidthPct }}%</label>
-                <span v-if="imageDisplayWidthPx" class="text-xs text-gray-600 dark:text-gray-300 tabular-nums">≈ {{ imageDisplayWidthPx }} px</span>
-              </div>
-              <input id="image-width" v-model.number="imageWidthPct" type="range" min="10" max="100" step="1"
-                :disabled="imageFullWidth" :aria-valuetext="`${imageWidthPct}%`"
-                class="w-full accent-blue-600 disabled:opacity-50" />
-              <div class="flex gap-1.5 mt-1" role="group" aria-label="Width presets">
-                <button v-for="w in IMAGE_WIDTHS" :key="w" type="button" @click="imageWidthPct = w" :aria-pressed="imageWidthPct === w" :disabled="imageFullWidth"
-                  :class="['px-2.5 py-1 text-xs rounded-md border transition-colors disabled:opacity-50 disabled:cursor-not-allowed', imageWidthPct === w ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600']">{{ w }}%</button>
-              </div>
-            </div>
-          </div>
-          <label class="flex items-center gap-2 text-sm">
-            <input type="checkbox" v-model="imageFullWidth" class="rounded border-gray-300 text-blue-600 focus:ring-blue-500" />
-            Edge to edge (no side padding)
-          </label>
-
-          <!-- Live preview (approximate; the email gets the image made on save) -->
-          <div v-if="imagePreviewStyle" aria-hidden="true" class="rounded border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 p-3">
-            <p class="text-xs font-medium text-gray-600 dark:text-gray-300 mb-2">Preview</p>
-            <div class="mx-auto w-full max-w-[320px] bg-white dark:bg-gray-800 py-2">
-              <div :style="imagePreviewStyle"></div>
-            </div>
-            <p v-if="imageMediaId && imageCrop" class="mt-2 text-xs text-gray-600 dark:text-gray-300">The crop is applied when you save.</p>
-          </div>
-
-          <p v-if="imageError" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ imageError }}</p>
+          </aside>
         </div>
-        <div class="flex gap-2 mt-4 justify-end">
-          <button type="button"
-            @click="closeImageEditor"
-            :disabled="imageSaving"
-            class="px-4 py-2 rounded bg-gray-200 text-gray-800 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600 disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            Cancel
-          </button>
-          <button type="button"
-            @click="cropAndSaveImage"
-            class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-            :disabled="!imageCropSrc || imageSaving || imageUploading || imageResolving"
-          >
-            <font-awesome-icon :icon="['fas', 'check']" class="w-4 h-4" aria-hidden="true" />
-            <span>{{ imageSaving ? 'Saving…' : 'Save image' }}</span>
-          </button>
-        </div>
+
+        <footer class="shrink-0 border-t border-gray-200 px-4 py-3 dark:border-gray-700 sm:px-5">
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
+            <p v-if="imageError" role="alert" class="min-w-0 flex-1 text-sm text-red-700 dark:text-red-300">{{ imageError }}</p>
+            <div class="flex flex-col-reverse gap-2 sm:ml-auto sm:flex-row sm:justify-end">
+              <button type="button"
+                @click="closeImageEditor"
+                :disabled="imageSaving"
+                class="rounded bg-gray-200 px-4 py-2 text-gray-800 transition-colors hover:bg-gray-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600"
+              >
+                Cancel
+              </button>
+              <button type="button"
+                @click="cropAndSaveImage"
+                class="flex items-center justify-center gap-2 rounded bg-blue-600 px-4 py-2 text-white transition-colors hover:bg-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:focus-visible:ring-offset-gray-800"
+                :disabled="!imageCropSrc || imageSaving || imageUploading || imageResolving || imageCropNotReady"
+              >
+                <font-awesome-icon :icon="['fas', 'check']" class="h-4 w-4" aria-hidden="true" />
+                <span>{{ imageSaving ? 'Saving…' : 'Save image' }}</span>
+              </button>
+            </div>
+          </div>
+        </footer>
       </div>
     </div>
     <!-- Button Editor Modal -->

@@ -1394,6 +1394,136 @@ async function main() {
     }
     evidence('image-helpers.json', imageHelpers);
 
+
+    // =========================================================================
+    // Responsive single-stage image editor: preview/crop never render together,
+    // Done keeps the live rectangle, Remove clears it, a saved crop reopens in
+    // preview mode, and external images keep crop/appearance controls off.
+    // =========================================================================
+    const imageEditorDialog = {};
+    try {
+      const d = await page.evaluate(async () => {
+        const s = window.__S();
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const flush = async (ms = 80) => await sleep(ms);
+        const dialog = () => document.querySelector('div[aria-labelledby="eb-image-dialog-title"]');
+        const btn = (label) => [...(dialog()?.querySelectorAll('button') || [])].find((b) => b.textContent.trim() === label);
+        const stageCounts = () => ({
+          cropper: dialog()?.querySelectorAll('.cropper-container').length || 0,
+          preview: dialog()?.querySelectorAll('[data-image-preview]').length || 0,
+        });
+        const canvas = document.createElement('canvas');
+        canvas.width = 400;
+        canvas.height = 300;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#2b6cb0';
+        ctx.fillRect(0, 0, 400, 300);
+        ctx.fillStyle = '#f6be00';
+        ctx.fillRect(40, 30, 200, 150);
+        const src = canvas.toDataURL('image/png');
+        const out = {};
+
+        window.__closeModals();
+        s.editingBlock = null;
+        s.editingNested = null;
+        s.imageMediaId = 4;
+        s.imageOriginalSrc = src;
+        s.imagePreviewSrc = src;
+        s.imageCropSrc = src;
+        s.imageNatural = { w: 400, h: 300 };
+        s.imageCrop = null;
+        s.imageSizeMode = 'original';
+        s.imageDarken = 0;
+        s.enableCropTool = false;
+        s.cropperReady = false;
+        s.imageError = '';
+        s.showImageUpload = true;
+        await flush(140);
+
+        out.initial = {
+          open: !!dialog(),
+          heading: document.getElementById('eb-image-stage-title')?.textContent.trim(),
+          ...stageCounts(),
+          cropButtonDisabled: !!btn('Crop image')?.disabled,
+          sections: ['Layout', 'Appearance', 'Image details'].map((t) => !!document.getElementById({ Layout: 'eb-image-layout-title', Appearance: 'eb-image-appearance-title', 'Image details': 'eb-image-details-title' }[t])),
+        };
+
+        btn('Crop image')?.click();
+        for (let i = 0; i < 80 && !s.cropperReady; i++) await sleep(50);
+        await flush(80);
+        out.editing = {
+          heading: document.getElementById('eb-image-stage-title')?.textContent.trim(),
+          ready: !!s.cropperReady,
+          doneDisabled: !!btn('Done cropping')?.disabled,
+          hasSetData: typeof s.imageCropper?.setData === 'function',
+          ...stageCounts(),
+        };
+        if (out.editing.hasSetData) s.imageCropper.setData({ x: 40, y: 30, width: 200, height: 150 });
+        await flush(100);
+        btn('Done cropping')?.click();
+        await flush(120);
+        out.afterDone = {
+          enableCropTool: !!s.enableCropTool,
+          crop: s.imageCrop ? { ...s.imageCrop } : null,
+          removeVisible: !!btn('Remove crop'),
+          ...stageCounts(),
+        };
+
+        btn('Remove crop')?.click();
+        await flush(80);
+        out.afterRemove = {
+          crop: s.imageCrop ? { ...s.imageCrop } : null,
+          removeVisible: !!btn('Remove crop'),
+        };
+
+        const stored = { x: 50, y: 40, width: 180, height: 120 };
+        s.setImageSource({ id: 4, url: src, path: 'images/newsletters/harness.png', width: 400, height: 300 }, { crop: stored });
+        s.imagePreviewSrc = src;
+        s.imageCropSrc = src;
+        await flush(120);
+        out.reopen = {
+          enableCropTool: !!s.enableCropTool,
+          crop: s.imageCrop ? { ...s.imageCrop } : null,
+          ...stageCounts(),
+        };
+
+        s.imageMediaId = null;
+        s.imageOriginalSrc = src;
+        s.imagePreviewSrc = src;
+        s.imageCropSrc = src;
+        s.imageCrop = null;
+        s.enableCropTool = false;
+        s.cropperReady = false;
+        s.imageResolving = false;
+        await flush(100);
+        const cropButton = btn('Crop image');
+        s.toggleCropTool();
+        await flush(60);
+        const appearanceControls = [...(dialog()?.querySelectorAll('#eb-image-appearance-title')?.[0]?.closest('section')?.querySelectorAll('input, button') || [])];
+        out.external = {
+          hint: !!document.getElementById('eb-image-options-hint'),
+          cropButtonDisabled: !!cropButton?.disabled,
+          enabledAfterProgrammaticToggle: !!s.enableCropTool,
+          appearanceDisabled: appearanceControls.length > 0 && appearanceControls.every((el) => el.disabled),
+          ...stageCounts(),
+        };
+        s.closeImageEditor();
+        return out;
+      });
+      Object.assign(imageEditorDialog, d);
+      const nearCrop = (c) => c && Math.abs(c.x - 40) <= 2 && Math.abs(c.y - 30) <= 2 && Math.abs(c.width - 200) <= 2 && Math.abs(c.height - 150) <= 2;
+      check('imageDialog: opens as one preview stage', d.initial.open && d.initial.heading === 'Email preview' && d.initial.cropper === 0 && d.initial.preview === 1 && !d.initial.cropButtonDisabled && d.initial.sections.every(Boolean), JSON.stringify(d.initial));
+      check('imageDialog: crop mode replaces preview in the same stage', d.editing.heading === 'Crop image' && d.editing.ready && !d.editing.doneDisabled && d.editing.cropper === 1 && d.editing.preview === 0, JSON.stringify(d.editing));
+      check('imageDialog: Done cropping retains the rectangle and restores preview', !d.afterDone.enableCropTool && nearCrop(d.afterDone.crop) && d.afterDone.cropper === 0 && d.afterDone.preview === 1 && d.afterDone.removeVisible, JSON.stringify(d.afterDone));
+      check('imageDialog: Remove crop clears the stored rectangle', d.afterRemove.crop === null && !d.afterRemove.removeVisible, JSON.stringify(d.afterRemove));
+      check('imageDialog: existing crop reopens in preview mode', !d.reopen.enableCropTool && d.reopen.crop?.width === 180 && d.reopen.cropper === 0 && d.reopen.preview === 1, JSON.stringify(d.reopen));
+      check('imageDialog: external image restrictions', d.external.hint && d.external.cropButtonDisabled && !d.external.enabledAfterProgrammaticToggle && d.external.appearanceDisabled && d.external.cropper === 0, JSON.stringify(d.external));
+    } catch (e) {
+      imageEditorDialog.error = String(e?.stack || e);
+      check('imageDialog: completed without exception', false, String(e));
+    }
+    evidence('image-editor-dialog.json', imageEditorDialog);
+
     // --- Logs -----------------------------------------------------------------
     evidence('console.log', consoleLog.join('\n'));
     evidence('requests.json', requests);
