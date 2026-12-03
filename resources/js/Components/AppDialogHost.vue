@@ -118,7 +118,34 @@ function onBackdropClick(e) {
 }
 
 onMounted(() => window.addEventListener('keydown', onKeydown, true));
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true));
+
+// Toasts live in the topmost open modal <dialog> when there is one. A modal dialog
+// makes everything outside it inert and draws it above the page, so toasts
+// teleported to <body> would be hidden behind it and impossible to click (e.g. the
+// session-expired "Log in" link while an upload modal is open).
+const toastTarget = ref('body');
+function retargetToasts() {
+  const modals = [...document.querySelectorAll('dialog[open]')].filter((d) => {
+    try { return d.matches(':modal'); } catch { return false; }
+  });
+  toastTarget.value = modals[modals.length - 1] || 'body';
+}
+let toastObserver = null;
+watch(() => dialogState.toasts.length, (n) => {
+  if (n && !toastObserver && typeof MutationObserver !== 'undefined') {
+    toastObserver = new MutationObserver(retargetToasts);
+    toastObserver.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] });
+  } else if (!n && toastObserver) {
+    toastObserver.disconnect();
+    toastObserver = null;
+  }
+  if (n) retargetToasts();
+  else toastTarget.value = 'body';
+});
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown, true);
+  toastObserver?.disconnect();
+});
 
 const TOAST_STYLES = {
   success: 'border-green-200 dark:border-green-800 bg-green-50 dark:bg-gray-900 text-green-800 dark:text-green-200',
@@ -184,14 +211,20 @@ const TOAST_STYLES = {
     </div>
   </dialog>
 
-  <Teleport to="body">
+  <Teleport :to="toastTarget">
     <div class="pointer-events-none fixed top-4 right-4 z-[110] flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2" aria-live="polite" role="status">
       <TransitionGroup
         enter-active-class="transition duration-200 ease-out" enter-from-class="opacity-0 translate-y-1"
         leave-active-class="transition duration-150 ease-in" leave-to-class="opacity-0">
         <div v-for="t in dialogState.toasts" :key="t.id" data-app-toast
           class="pointer-events-auto flex items-start gap-3 rounded-lg border px-4 py-3 text-sm shadow-lg" :class="TOAST_STYLES[t.variant] || TOAST_STYLES.info">
-          <span class="flex-1 break-words">{{ t.message }}</span>
+          <span class="flex-1 break-words">
+            {{ t.message }}
+            <a v-if="t.action" :href="t.action.href" :target="t.action.newTab ? '_blank' : undefined" :rel="t.action.newTab ? 'noopener' : undefined"
+              data-app-toast-action
+              class="ml-1 font-semibold underline underline-offset-2 hover:no-underline focus:outline-none focus-visible:ring-2 focus-visible:ring-current rounded-sm"
+              @click="dismissToast(t.id)">{{ t.action.label }}<span v-if="t.action.newTab" class="sr-only"> (opens in a new tab)</span></a>
+          </span>
           <button type="button" class="shrink-0 opacity-60 hover:opacity-100" aria-label="Dismiss" @click="dismissToast(t.id)">
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="h-4 w-4" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"/></svg>
           </button>

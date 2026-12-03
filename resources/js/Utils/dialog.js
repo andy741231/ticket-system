@@ -51,11 +51,18 @@ export function promptDialog(message, options = {}) {
   return open('prompt', message, options);
 }
 
-/** Brief non-blocking notice. Options: variant ('success' | 'error' | 'info' | 'warning'), timeout (ms) */
+/**
+ * Brief non-blocking notice. Options: variant ('success' | 'error' | 'info' | 'warning'),
+ * timeout (ms; 0 keeps it until dismissed), action ({ label, href, newTab }: a link
+ * after the message; following it dismisses the toast)
+ */
 export function toast(message, options = {}) {
   const id = nextId++;
   const variant = options.variant || 'success';
-  dialogState.toasts.push({ id, message: String(message ?? ''), variant });
+  const action = options.action?.href && options.action?.label
+    ? { label: String(options.action.label), href: String(options.action.href), newTab: !!options.action.newTab }
+    : null;
+  dialogState.toasts.push({ id, message: String(message ?? ''), variant, action });
   const timeout = options.timeout ?? (variant === 'error' ? 8000 : 4000);
   if (timeout > 0) setTimeout(() => dismissToast(id), timeout);
   return id;

@@ -166,6 +166,16 @@ return Application::configure(basePath: dirname(__DIR__))
                     ];
                 }
 
+                // Expired session / CSRF token mismatch (TokenMismatchException,
+                // already turned into a 419 HttpException by the time this runs)
+                if ($exception instanceof HttpException && $exception->getStatusCode() === 419) {
+                    return [
+                        'type' => 'session_expired',
+                        'message' => 'Your session has expired. Please log in again.',
+                        'status' => 419,
+                    ];
+                }
+
                 // General HTTP exceptions
                 if ($exception instanceof HttpException) {
                     return [
@@ -217,19 +227,44 @@ return Application::configure(basePath: dirname(__DIR__))
 
             // For Inertia requests, handle them first before JSON
             if ($request->header('X-Inertia')) {
-                // Handle authentication errors - redirect to login
+                $method = strtoupper($request->method());
+                $isWrite = ! in_array($method, ['GET', 'HEAD'], true);
+                $isPartialReload = $request->hasHeader('X-Inertia-Partial-Data')
+                    || $request->hasHeader('X-Inertia-Partial-Except');
+
+                // Session expired on a save or a background (partial) reload: answer
+                // with the real status instead of redirecting. Redirecting a save
+                // loses the user's unsaved form, and a 302 on PUT/PATCH/DELETE makes
+                // the browser repeat the same method at the redirect target, which
+                // loops. The frontend (resources/js/bootstrap.js) shows a "session
+                // expired" notice with a login link for 401/419 and keeps the page.
+                if ($errorData['type'] === 'session_expired'
+                    || ($errorData['type'] === 'authentication' && ($isWrite || $isPartialReload))) {
+                    return response()->json([
+                        'message' => $errorData['message'],
+                        'type' => $errorData['type'],
+                    ], $errorData['status']);
+                }
+
+                // Page navigation with an expired login: go to the login page
                 if ($errorData['type'] === 'authentication') {
                     return redirect()->guest(route('login'));
                 }
-                
+
+                // Inertia needs 303 after PUT/PATCH/DELETE; with 302 the browser
+                // repeats the same method on the page it is sent back to. These
+                // responses bypass Inertia's middleware (which would convert it)
+                // when the error comes from middleware that runs before it.
+                $redirectStatus = in_array($method, ['PUT', 'PATCH', 'DELETE'], true) ? 303 : 302;
+
                 // Handle validation errors specially for Inertia
                 if ($errorData['type'] === 'validation' && isset($errorData['details'])) {
-                    return back()->withErrors($errorData['details'])->withInput();
+                    return back($redirectStatus)->withErrors($errorData['details'])->withInput();
                 }
-                
+
                 // For other errors, use flash messages
                 $flashType = $errorData['status'] >= 500 ? 'error' : 'warning';
-                return back()->with($flashType, $errorData['message']);
+                return back($redirectStatus)->with($flashType, $errorData['message']);
             }
 
             // Handle API routes and pure JSON requests (not Inertia)
